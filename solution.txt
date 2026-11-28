@@ -1,0 +1,17 @@
+features
+use agents to solve the problem
+show the solution in real time
+alert only if needed (find border cases)
+
+probable features
+fine-tune own llm to solve the problem
+
+
+tech stack
+- gradio for communication (probably text communication by email)
+- use clickhoue to store the data (need to epxport as database)
+
+
+
+pOTENTIAL SOLUTIONS
+prioritize the problems, read the whole conversation to get insigths
