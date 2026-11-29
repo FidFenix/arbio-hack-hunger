@@ -38,7 +38,14 @@ Path("/tmp/arbio-cloudrun-env.yaml").write_text("\n".join(lines) + "\n")
 PYEOF
 
 echo "==> 1/3 Building & deploying arbio-backend..."
-gcloud builds submit --tag "${IMAGE_BASE}/backend:latest" --file backend/Dockerfile .
+gcloud builds submit . \
+  --config /dev/stdin <<EOF
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args: ['build', '-f', 'backend/Dockerfile', '-t', '${IMAGE_BASE}/backend:latest', '.']
+images:
+  - '${IMAGE_BASE}/backend:latest'
+EOF
 gcloud run deploy arbio-backend \
   --image "${IMAGE_BASE}/backend:latest" \
   --region "$REGION" \
