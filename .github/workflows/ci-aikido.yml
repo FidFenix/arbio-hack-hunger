@@ -46,7 +46,11 @@ jobs:
 
       - name: Run Aikido CI Security Scan
         if: env.AIKIDO_API_CLIENT_KEY != ''
-        uses: AikidoSec/github-actions@v1
+        uses: AikidoSec/github-actions-workflow@v1
         with:
-          api-key: ${{ secrets.AIKIDO_API_CLIENT_KEY }}
-          fail-on-severity: critical
+          secret-key: ${{ secrets.AIKIDO_API_CLIENT_KEY }}
+          minimum-severity: 'CRITICAL'
+          fail-on-dependency-scan: true
+          fail-on-sast-scan: true
+          fail-on-iac-scan: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
