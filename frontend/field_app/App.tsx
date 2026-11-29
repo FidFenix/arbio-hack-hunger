@@ -1,9 +1,27 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Button, KeyboardAvoidingView, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { AudioModule, RecordingPresets, useAudioRecorder } from 'expo-audio';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 
 const API_BASE = (process.env.EXPO_PUBLIC_API_BASE_URL || 'https://arbio-backend-a6v3cccskq-ey.a.run.app').trim().replace(/\/$/, '');
 const DEFAULT_WORKER_ID = 'ee1603d1d91df0af67ac0065'; // Sophie Wendt
+
+function postFormData(url: string, form: FormData): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.onload = () => {
+      try {
+        const parsed = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300) resolve(parsed);
+        else reject(new Error(parsed.detail || `HTTP ${xhr.status}`));
+      } catch {
+        reject(new Error(`HTTP ${xhr.status}`));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Network error while uploading audio'));
+    xhr.send(form);
+  });
+}
 
 export default function App() {
   const [workerId, setWorkerId] = useState(DEFAULT_WORKER_ID);
@@ -44,8 +62,7 @@ export default function App() {
       const form = new FormData();
       form.append('language', 'en');
       form.append('audio', { uri, name: 'field_voice.m4a', type: 'audio/m4a' } as any);
-      const sttRes = await fetch(`${API_BASE}/api/v1/voice/stt`, { method: 'POST', body: form });
-      const stt = await sttRes.json();
+      const stt = await postFormData(`${API_BASE}/api/v1/voice/stt`, form);
       if (stt.transcript) {
         await fetch(`${API_BASE}/api/v1/dispatches/${dispatchId}/messages`, {
           method: 'POST',
@@ -63,9 +80,17 @@ export default function App() {
       Alert.alert('Microphone permission required', 'Allow mic access to use Gradium voice.');
       return;
     }
-    await audioRecorder.prepareToRecordAsync();
-    audioRecorder.record();
-    setRecordingFor(dispatchId);
+    try {
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      setRecordingFor(dispatchId);
+    } catch (e: any) {
+      Alert.alert('Voice recording error', e?.message || 'Could not start recording.');
+    }
   };
 
   const messageLandlord = async (dispatchId: string) => {

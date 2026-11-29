@@ -5,6 +5,7 @@ python-dotenv>=1.0.1
 clickhouse-connect>=0.8.0
 google-adk>=0.3.0
 google-genai>=1.0.0
+google-cloud-storage>=2.18.0
 google-cloud-logging>=3.11.0
 gradium>=0.1.0
 tavily-python>=0.5.0

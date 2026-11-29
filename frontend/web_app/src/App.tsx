@@ -101,12 +101,25 @@ export default function App() {
                 language={current.preferred_language}
               />
 
-              {currentTraces[0] && (
-                <div className="rounded-xl border bg-white p-4">
-                  <div className="text-xs font-bold uppercase text-indigo-700 mb-1">How the Agents Thought</div>
-                  <p className="text-sm text-slate-800">{currentTraces[0].thinking_summary}</p>
-                </div>
-              )}
+              {currentTraces[0] && (() => {
+                let visualFindings = '';
+                try {
+                  const steps = JSON.parse(currentTraces[0].agent_steps_json || '[]');
+                  const intakeStep = steps.find((s: any) => s.visual_findings);
+                  if (intakeStep?.visual_findings) visualFindings = intakeStep.visual_findings;
+                } catch {}
+                return (
+                  <div className="rounded-xl border bg-white p-4 space-y-2">
+                    <div className="text-xs font-bold uppercase text-indigo-700">How the Agents Thought</div>
+                    {visualFindings && (
+                      <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-950">
+                        <span className="font-semibold">📷 Image / Media Analysis:</span> {visualFindings}
+                      </div>
+                    )}
+                    <p className="text-sm text-slate-800 whitespace-pre-line">{currentTraces[0].thinking_summary}</p>
+                  </div>
+                );
+              })()}
 
               {tab === 'live' && currentSols.length > 0 && (
                 <>

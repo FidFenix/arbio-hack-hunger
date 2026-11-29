@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchGuestMessages, mediaUrl, sendLandlordChat, speakWithGradium } from '../api/client';
 import { GradiumMicButton } from './GradiumMicButton';
@@ -13,11 +13,20 @@ interface GuestChatProps {
 
 export function GuestChatPanel({ caseId, guestName, unitId, reservationId, language }: GuestChatProps) {
   const [reply, setReply] = useState('');
+  const scrollRef = useRef<HTMLDivElement>(null);
   const { data, refetch } = useQuery({
     queryKey: ['guest-chat', caseId],
     queryFn: () => fetchGuestMessages(caseId),
     refetchInterval: 3000,
   });
+
+  const messages = data?.messages || [];
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [caseId, messages.length]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,8 +54,8 @@ export function GuestChatPanel({ caseId, guestName, unitId, reservationId, langu
       </div>
 
       <div className="p-4">
-        <div className="space-y-2 max-h-64 overflow-y-auto mb-3 pr-1">
-          {(data?.messages || []).map((m: any) => {
+        <div ref={scrollRef} className="space-y-2 max-h-64 overflow-y-auto mb-3 pr-1">
+          {messages.map((m: any) => {
             const senderLabel =
               m.sender_role === 'guest'
                 ? `${guestName || 'Guest'} (Guest)`
@@ -72,13 +81,16 @@ export function GuestChatPanel({ caseId, guestName, unitId, reservationId, langu
                   </button>
                 </div>
                 <div>{m.text_en || m.raw_or_transcript_native}</div>
-                {(m.media_urls || []).map((u: string) =>
-                  u.endsWith('.mp4') || u.endsWith('.mov') ? (
-                    <video key={u} controls src={mediaUrl(u)} className="mt-2 rounded max-h-40" />
-                  ) : (
-                    <img key={u} src={mediaUrl(u)} alt="guest attachment" className="mt-2 rounded max-h-40" />
-                  ),
-                )}
+                {(m.media_urls || []).map((u: string) => {
+                  const lower = u.toLowerCase();
+                  if (lower.endsWith('.mp4') || lower.endsWith('.mov')) {
+                    return <video key={u} controls src={mediaUrl(u)} className="mt-2 rounded max-h-48" />;
+                  }
+                  if (lower.endsWith('.m4a') || lower.endsWith('.wav') || lower.endsWith('.mp3') || lower.endsWith('.webm') || lower.endsWith('.ogg')) {
+                    return <audio key={u} controls src={mediaUrl(u)} className="mt-2 w-full" />;
+                  }
+                  return <img key={u} src={mediaUrl(u)} alt="guest attachment" className="mt-2 rounded max-h-48 object-contain" />;
+                })}
               </div>
             );
           })}

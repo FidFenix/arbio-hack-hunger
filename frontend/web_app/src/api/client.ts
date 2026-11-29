@@ -90,5 +90,8 @@ export async function speakWithGradium(text: string, language = 'en') {
 }
 
 export function mediaUrl(path: string) {
-  return path.startsWith('http') || path.startsWith('gs://') ? path : `${API_BASE}${path}`;
+  if (path.startsWith('gs://')) {
+    return `${API_BASE}/api/v1/media?uri=${encodeURIComponent(path)}`;
+  }
+  return path.startsWith('http') ? path : `${API_BASE}${path}`;
 }

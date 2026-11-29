@@ -15,9 +15,27 @@ import {
   View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { AudioModule, RecordingPresets, useAudioRecorder } from 'expo-audio';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 
 const API_BASE = (process.env.EXPO_PUBLIC_API_BASE_URL || 'https://arbio-backend-a6v3cccskq-ey.a.run.app').trim().replace(/\/$/, '');
+
+function postFormData(url: string, form: FormData): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.onload = () => {
+      try {
+        const parsed = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300) resolve(parsed);
+        else reject(new Error(parsed.detail || `HTTP ${xhr.status}`));
+      } catch {
+        reject(new Error(`HTTP ${xhr.status}`));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Network error while uploading media'));
+    xhr.send(form);
+  });
+}
 
 interface GuestProfile {
   reservation_id: string;
@@ -121,21 +139,24 @@ export default function App() {
 
   const uploadAsset = async (asset: ImagePicker.ImagePickerAsset, mode: 'image' | 'video') => {
     if (!selectedGuest) return;
-    const form = new FormData();
-    form.append('reservation_id', selectedGuest.reservation_id);
-    form.append('unit_id', selectedGuest.unit_id);
-    form.append('guest_name', selectedGuest.guest_name);
-    form.append('language', selectedGuest.preferred_language || 'en');
-    form.append('input_mode', mode);
-    if (caseId) form.append('case_id', caseId);
-    form.append('files', {
-      uri: asset.uri,
-      name: asset.fileName || `capture.${mode === 'video' ? 'mp4' : 'jpg'}`,
-      type: mode === 'video' ? 'video/mp4' : 'image/jpeg',
-    } as any);
-    const res = await fetch(`${API_BASE}/api/v1/intake/media`, { method: 'POST', body: form });
-    const data = await res.json();
-    if (data.case_id) setCaseId(data.case_id);
+    try {
+      const form = new FormData();
+      form.append('reservation_id', selectedGuest.reservation_id);
+      form.append('unit_id', selectedGuest.unit_id);
+      form.append('guest_name', selectedGuest.guest_name);
+      form.append('language', selectedGuest.preferred_language || 'en');
+      form.append('input_mode', mode);
+      if (caseId) form.append('case_id', caseId);
+      form.append('files', {
+        uri: asset.uri,
+        name: asset.fileName || `capture.${mode === 'video' ? 'mp4' : 'jpg'}`,
+        type: asset.mimeType || (mode === 'video' ? 'video/mp4' : 'image/jpeg'),
+      } as any);
+      const data = await postFormData(`${API_BASE}/api/v1/intake/media`, form);
+      if (data.case_id) setCaseId(data.case_id);
+    } catch (e: any) {
+      Alert.alert('Upload failed', e?.message || 'Could not upload photo/video.');
+    }
   };
 
   const captureFromCamera = async (mode: 'image' | 'video') => {
@@ -157,33 +178,37 @@ export default function App() {
   const toggleGradiumVoice = async () => {
     if (!selectedGuest) return;
     if (isRecording) {
-      await audioRecorder.stop();
-      setIsRecording(false);
-      const uri = audioRecorder.uri;
-      if (!uri) return;
-      const form = new FormData();
-      form.append('language', selectedGuest.preferred_language || 'en');
-      form.append('audio', { uri, name: 'voice.m4a', type: 'audio/m4a' } as any);
-      const sttRes = await fetch(`${API_BASE}/api/v1/voice/stt`, { method: 'POST', body: form });
-      const stt = await sttRes.json();
-      if (stt.transcript) {
-        const res = await fetch(`${API_BASE}/api/v1/intake/text`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            reservation_id: selectedGuest.reservation_id,
-            unit_id: selectedGuest.unit_id,
-            guest_name: selectedGuest.guest_name,
-            language: selectedGuest.preferred_language || 'en',
-            text: stt.transcript,
-            input_mode: 'voice',
-            case_id: caseId,
-          }),
-        });
-        const data = await res.json();
-        if (data.case_id) setCaseId(data.case_id);
-      } else {
-        Alert.alert('Gradium Voice', stt.warning || 'Could not transcribe audio — please type below.');
+      try {
+        await audioRecorder.stop();
+        setIsRecording(false);
+        const uri = audioRecorder.uri;
+        if (!uri) return;
+        const form = new FormData();
+        form.append('language', selectedGuest.preferred_language || 'en');
+        form.append('audio', { uri, name: 'voice.m4a', type: 'audio/m4a' } as any);
+        const stt = await postFormData(`${API_BASE}/api/v1/voice/stt`, form);
+        if (stt.transcript) {
+          const res = await fetch(`${API_BASE}/api/v1/intake/text`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              reservation_id: selectedGuest.reservation_id,
+              unit_id: selectedGuest.unit_id,
+              guest_name: selectedGuest.guest_name,
+              language: selectedGuest.preferred_language || 'en',
+              text: stt.transcript,
+              input_mode: 'voice',
+              case_id: caseId,
+            }),
+          });
+          const data = await res.json();
+          if (data.case_id) setCaseId(data.case_id);
+        } else {
+          Alert.alert('Gradium Voice', stt.warning || 'Could not transcribe audio — please type below.');
+        }
+      } catch (e: any) {
+        setIsRecording(false);
+        Alert.alert('Gradium Voice Error', e?.message || 'Could not process voice note.');
       }
       return;
     }
@@ -192,9 +217,17 @@ export default function App() {
       Alert.alert('Microphone permission required', 'Allow mic access to use Gradium voice.');
       return;
     }
-    await audioRecorder.prepareToRecordAsync();
-    audioRecorder.record();
-    setIsRecording(true);
+    try {
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      setIsRecording(true);
+    } catch (e: any) {
+      Alert.alert('Voice recording error', e?.message || 'Could not start recording.');
+    }
   };
 
   const pickFromGallery = async () => {

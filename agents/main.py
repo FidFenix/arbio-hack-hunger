@@ -33,7 +33,8 @@ async def process_case(case_row: dict) -> None:
 
     interactions = query_dicts("SELECT * FROM guest_interactions WHERE case_id = %(cid)s ORDER BY created_at ASC", {"cid": case_id})
     latest_text = interactions[-1]["text_en"] if interactions else case_row.get("title", "")
-    fingerprint = f"{case_row.get('guest_name', '')}|{case_row.get('status', '')}|{latest_text.strip().lower()}"
+    media_urls = [u for m in interactions for u in (m.get("media_urls") or [])]
+    fingerprint = f"{case_row.get('guest_name', '')}|{case_row.get('status', '')}|{latest_text.strip().lower()}|media:{len(media_urls)}"
     if _processed_fingerprints.get(case_id) == fingerprint:
         log.info("Skipping duplicate agent run for %s (exact same query already analyzed)", case_id)
         return
@@ -42,12 +43,23 @@ async def process_case(case_row: dict) -> None:
     emit_progress_event(case_id, "OrchestratorAgent", "agent_step_started", "Hydrating case & landlord memory...", trace_id)
     memory = hydrate_memory(case_id=case_id, unit_id=case_row.get("unit_id", ""), guest_id=case_row.get("guest_name", ""))
     unit_ctx = fetch_unit_context(case_row.get("unit_id", ""))
-    media_urls = [u for m in interactions for u in (m.get("media_urls") or [])]
 
-    # Stage 1A: Intake & Truth-Check
-    emit_progress_event(case_id, "IntakeTruthCheckAgent", "agent_step_started", "Analyzing multimodal intake & checking live ClickHouse truth...", trace_id)
-    intake = run_intake_truth_check(latest_text, unit_ctx, media_urls=media_urls)
-    emit_progress_event(case_id, "IntakeTruthCheckAgent", "agent_step_completed", f"Extracted cues: safety={intake['safety_cues']}, physical={intake['physical_cues']}", trace_id)
+    # Stage 1A: Intake & Truth-Check (Gemini 2.5 Flash over full conversation + KB)
+    emit_progress_event(case_id, "IntakeTruthCheckAgent", "agent_step_started", "Reasoning over guest conversation & live ClickHouse truth...", trace_id)
+    intake = run_intake_truth_check(
+        latest_text,
+        unit_ctx,
+        media_urls=media_urls,
+        interactions=interactions,
+        language=case_row.get("preferred_language", "en"),
+    )
+    emit_progress_event(
+        case_id,
+        "IntakeTruthCheckAgent",
+        "agent_step_completed",
+        f"Summary: {intake.get('issue_summary', '')[:90]} (needs_more_info={intake.get('needs_more_info', False)})",
+        trace_id,
+    )
 
     # Stage 1B: Independent Autonomy Confidence Judge (>95% AND no field worker)
     judge = evaluate_autonomy_gate(intake)
@@ -82,19 +94,39 @@ async def process_case(case_row: dict) -> None:
         write_memory("case", case_id, "autonomous_attempt", judge["reason"])
         return
 
-    # Stage 2: Parallel ContextPolicy + ResourceReasoningAssign
+    # Stage 1C: Smart Clarification — if guest message is vague and non-emergency, auto-ask 1 diagnostic question
+    last_sender = interactions[-1]["sender_role"] if interactions else "guest"
+    if intake.get("needs_more_info") and intake.get("clarifying_question") and last_sender == "guest":
+        q = intake["clarifying_question"]
+        get_client().insert(
+            f"{db}.guest_interactions",
+            [[
+                f"int-{uuid.uuid4().hex[:10]}", case_id, case_row["reservation_id"], "ai_agent", "text",
+                case_row["preferred_language"], q, q, "", "{}", [], 0, now
+            ]],
+        )
+        emit_progress_event(case_id, "IntakeTruthCheckAgent", "agent_step_completed", "Asked guest for missing diagnostic details in chat.", trace_id)
+
+    # Stage 2: Parallel ContextPolicy + ResourceReasoningAssign (using Gemini trade keywords)
     emit_progress_event(case_id, "ContextPolicyAgent", "agent_step_started", "Checking cross-stay history, emails, building_part & relocation units...", trace_id)
-    emit_progress_event(case_id, "ResourceReasoningAssignAgent", "agent_step_started", "Scoring ClickHouse people_snapshot (and Tavily fallback if needed)...", trace_id)
+    emit_progress_event(case_id, "ResourceReasoningAssignAgent", "agent_step_started", "Reasoning over ClickHouse people_snapshot (and Tavily fallback if needed)...", trace_id)
     ctx_policy, res_assign = await asyncio.gather(
         asyncio.to_thread(run_context_and_policy, case_row, unit_ctx, intake, memory),
-        asyncio.to_thread(run_resource_assignment, (unit_ctx.get("unit") or {}).get("city", "Berlin"), latest_text, case_row.get("preferred_language", "en")),
+        asyncio.to_thread(
+            run_resource_assignment,
+            (unit_ctx.get("unit") or {}).get("city", "Berlin"),
+            intake.get("issue_summary") or latest_text,
+            case_row.get("preferred_language", "en"),
+            "2026-11-28T13:00:00+01:00",
+            intake.get("recommended_trade_keywords") or None,
+        ),
     )
     emit_progress_event(case_id, "ContextPolicyAgent", "agent_step_completed", f"SLA={ctx_policy['sla_tier']}, building_part={ctx_policy['building_part']}, relocations={len(ctx_policy['relocation_units'])}", trace_id)
-    emit_progress_event(case_id, "ResourceReasoningAssignAgent", "agent_step_completed", f"Assigned {len(res_assign['assigned_people'])} candidate(s) (tavily={res_assign['used_tavily']})", trace_id)
+    emit_progress_event(case_id, "ResourceReasoningAssignAgent", "agent_step_completed", res_assign.get("agent_note") or f"Assigned {len(res_assign['assigned_people'])} candidate(s)", trace_id)
 
-    # Stage 3: ProposalRankerAgent (High-to-Low Top 3)
-    emit_progress_event(case_id, "ProposalRankerAgent", "agent_step_started", "Scoring & ranking Top 3 proposals (high-to-low)...", trace_id)
-    top_3, ruled_out = generate_and_rank_proposals(case_row, trace_id, ctx_policy, res_assign, intake)
+    # Stage 3: ProposalRankerAgent (Gemini tailored proposals + High-to-Low Top 3)
+    emit_progress_event(case_id, "ProposalRankerAgent", "agent_step_started", "Generating & ranking tailored Top 3 proposals...", trace_id)
+    top_3, ruled_out, thinking_summary = generate_and_rank_proposals(case_row, trace_id, ctx_policy, res_assign, intake)
 
     sol_rows = [
         [
@@ -109,15 +141,21 @@ async def process_case(case_row: dict) -> None:
         for opt in top_3
     ]
     get_client().insert(f"{db}.case_solutions", sol_rows)
+    visual_findings = (intake.get("visual_findings") or "").strip()
     get_client().insert(
         f"{db}.agent_reasoning_traces",
         [[
             trace_id, case_id, "multi_agent_analysis",
-            f"SLA {ctx_policy['sla_tier']} in {ctx_policy['building_part']}; Top-1: {top_3[0]['title']} (score {top_3[0]['final_score']}).",
+            thinking_summary,
             json.dumps([
+                {
+                    "agent_name": "IntakeTruthCheckAgent",
+                    "finding": f"{intake.get('issue_summary')} | missing={intake.get('missing_details')}",
+                    "visual_findings": visual_findings,
+                },
                 {"agent_name": "AutonomyConfidenceJudgeAgent", "finding": judge["reason"]},
                 {"agent_name": "ContextPolicyAgent", "finding": f"Matched emails={ctx_policy['matched_emails']}, ruled_out={ctx_policy['ruled_out_emails']}"},
-                {"agent_name": "ResourceReasoningAssignAgent", "finding": f"Selected {[p['name'] for p in res_assign['assigned_people']]}"},
+                {"agent_name": "ResourceReasoningAssignAgent", "finding": res_assign.get("agent_note") or f"Selected {[p['name'] for p in res_assign['assigned_people']]}"},
             ]),
             ctx_policy["evidence_refs"] + res_assign["evidence_refs"],
             json.dumps(ruled_out),

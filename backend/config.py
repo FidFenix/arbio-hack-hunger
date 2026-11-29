@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     clickhouse_secure: bool = False
 
     gradium_api_key: str = ""
-    gcs_media_bucket: str = ""
+    gcs_media_bucket: str = "bucket_leito"
     local_upload_dir: str = "/tmp/uploads"
 
     simulated_now: str = "2026-11-28T09:15:00+01:00"

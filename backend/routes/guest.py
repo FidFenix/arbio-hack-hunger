@@ -6,11 +6,12 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
 
 from backend.db.client import insert_rows, query_dicts
 from backend.models.schemas import GuestConfirmRequest, GuestIntakeTextRequest
 from backend.services.agent_trigger import trigger_agents
-from backend.services.media_storage import store_media_bytes
+from backend.services.media_storage import read_media_bytes, store_media_bytes
 from backend.services.state_machine import validate_case_transition
 
 router = APIRouter(prefix="/api/v1", tags=["guest"])
@@ -130,6 +131,16 @@ def intake_text(req: GuestIntakeTextRequest):
     return {"case_id": case_id, "interaction_id": interaction_id, "status": final_status}
 
 
+@router.get("/media")
+def proxy_media(uri: str):
+    """Streams gs:// or /uploads/ media (images, videos, audio) to the browser dashboard."""
+    try:
+        data, mime = read_media_bytes(uri)
+        return Response(content=data, media_type=mime, headers={"Cache-Control": "public, max-age=3600"})
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Media unavailable: {exc}")
+
+
 @router.post("/intake/media")
 async def intake_media(
     reservation_id: str = Form(...),
@@ -142,20 +153,47 @@ async def intake_media(
     files: list[UploadFile] = File(...),
 ):
     now = datetime.now(timezone.utc)
-    cid = case_id or f"cas-{uuid.uuid4().hex[:10]}"
     interaction_id = f"int-{uuid.uuid4().hex[:10]}"
+
+    existing: list[dict] = []
+    if case_id:
+        existing = query_dicts(
+            "SELECT * FROM cases WHERE case_id = %(cid)s ORDER BY updated_at DESC LIMIT 1",
+            {"cid": case_id},
+        )
+    elif reservation_id:
+        existing = query_dicts(
+            "SELECT * FROM ("
+            "  SELECT * FROM cases WHERE reservation_id = %(rid)s ORDER BY updated_at DESC LIMIT 1 BY case_id"
+            ") WHERE status != 'closed' ORDER BY updated_at DESC LIMIT 1",
+            {"rid": reservation_id},
+        )
+    cid = existing[0]["case_id"] if existing else (case_id or f"cas-{uuid.uuid4().hex[:10]}")
 
     media_urls: list[str] = []
     for f in files:
         raw = await f.read()
         media_urls.append(store_media_bytes(raw, f.filename or "upload.bin", f.content_type or "application/octet-stream"))
 
-    existing = query_dicts("SELECT case_id FROM cases FINAL WHERE case_id = %(cid)s", {"cid": cid})
     if not existing:
         insert_rows("cases", [[
             cid, unit_id, reservation_id, [], guest_name, language,
             "guest_app", caption[:90] or f"Guest {input_mode} report", "Medium", 55.0,
             "intake", 0.0, "unit", 0, None, "", now, now, None
+        ]])
+    else:
+        c = existing[0]
+        next_status = (
+            "analyzing_agents"
+            if c["status"] in {"ai_self_service_attempt", "self_resolved", "awaiting_guest_confirmation", "awaiting_landlord_decision"}
+            else c["status"]
+        )
+        insert_rows("cases", [[
+            c["case_id"], c["unit_id"], c["reservation_id"], c["impacted_reservation_ids"],
+            c["guest_name"], c["preferred_language"], c["source_channel"], c["title"],
+            c["urgency"], c["urgency_score"], next_status, c["accuracy_score"], c["root_cause_type"],
+            c["owner_consent_required"], c["owner_consent_at"], c["selected_option_id"],
+            c["created_at"], now, c["closed_at"],
         ]])
 
     insert_rows("guest_interactions", [[
