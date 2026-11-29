@@ -17,7 +17,7 @@ class AgentSettings(BaseSettings):
 
     google_genai_use_vertexai: bool = False
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.8-flash"
     google_cloud_project: str = "arbio-hack-hunger"
     google_cloud_location: str = "europe-west3"
 

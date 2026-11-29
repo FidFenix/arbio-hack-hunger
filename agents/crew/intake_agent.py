@@ -124,5 +124,5 @@ def run_intake_truth_check(
         "missing_details": [str(x) for x in (llm.get("missing_details") or []) if x],
         "clarifying_question": str(llm.get("clarifying_question") or "").strip() if needs_more_info else "",
         "recommended_trade_keywords": [str(x).lower() for x in (llm.get("recommended_trade_keywords") or []) if x],
-        "draft_self_service_reply": "" if (safety_cues or physical_cues or conflicts) else str(llm.get("draft_self_service_reply") or det_draft),
+        "draft_self_service_reply": "" if (safety_cues or physical_cues or conflicts) else str(llm.get("draft_self_service_reply") or "").strip(),
     }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchDashboard, fetchFieldUpdates, selectOption, sendDispatchChat } from './api/client';
 import { AgentProgressStepper } from './components/AgentProgressStepper';
@@ -28,7 +28,43 @@ export default function App() {
 
   const allCases = Array.from(
     new Map((dash?.cases || []).map((c: any) => [c.case_id, c])).values(),
+  ).sort(
+    (a: any, b: any) =>
+      (Number(b.urgency_score || 0) - Number(a.urgency_score || 0)) ||
+      String(b.updated_at || '').localeCompare(String(a.updated_at || '')),
   );
+
+  // Auto-open the Landlord chat whenever a new guest request arrives or updates
+  const seenCaseTimestamps = useRef<Map<string, string>>(new Map());
+  const initializedRef = useRef(false);
+
+  useEffect(() => {
+    if (!allCases.length) return;
+    if (!initializedRef.current) {
+      allCases.forEach((c: any) => seenCaseTimestamps.current.set(c.case_id, String(c.updated_at || '')));
+      initializedRef.current = true;
+      return;
+    }
+    const byNewest = [...allCases].sort((a: any, b: any) =>
+      String(b.updated_at || '').localeCompare(String(a.updated_at || '')),
+    );
+    const newest = byNewest[0] as any;
+    const prevTs = seenCaseTimestamps.current.get(newest.case_id);
+    const isNewCase = prevTs === undefined;
+    const isNewGuestUpdate =
+      newest.source_channel === 'guest_app' &&
+      prevTs !== String(newest.updated_at || '') &&
+      ['intake', 'analyzing_agents'].includes(newest.status);
+
+    allCases.forEach((c: any) => seenCaseTimestamps.current.set(c.case_id, String(c.updated_at || '')));
+
+    if (isNewCase || isNewGuestUpdate) {
+      if (['intake', 'analyzing_agents', 'awaiting_landlord_decision'].includes(newest.status)) {
+        setTab('live');
+      }
+      setSelectedCaseId(newest.case_id);
+    }
+  }, [dash?.cases]);
   const filtered = allCases.filter((c: any) => {
     if (tab === 'live') return ['intake', 'analyzing_agents', 'awaiting_landlord_decision'].includes(c.status);
     if (tab === 'active') return ['dispatched', 'in_progress_field', 'awaiting_guest_confirmation'].includes(c.status);
@@ -64,7 +100,11 @@ export default function App() {
       </header>
 
       <main className="flex-1 grid grid-cols-12 gap-6 p-6">
-        <aside className="col-span-12 lg:col-span-4 space-y-2">
+        <aside className="col-span-12 lg:col-span-4 space-y-2 max-h-[calc(100vh-7rem)] overflow-y-auto pr-1">
+          <div className="flex items-center justify-between px-1 pb-1 text-xs font-semibold uppercase text-slate-500">
+            <span>Tickets ({filtered.length})</span>
+            <span>By priority</span>
+          </div>
           {filtered.length === 0 && <div className="p-4 rounded-xl bg-white border text-sm text-slate-500">No cases in this tab.</div>}
           {filtered.map((c: any) => (
             <button
