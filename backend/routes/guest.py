@@ -102,8 +102,12 @@ def intake_text(req: GuestIntakeTextRequest):
         ]])
     else:
         c = existing[0]
-        # If guest still has a problem after ai_self_service_attempt or self_resolved, escalate to analyzing_agents
-        next_status = "analyzing_agents" if c["status"] in {"ai_self_service_attempt", "self_resolved", "awaiting_guest_confirmation"} else c["status"]
+        # If guest sends a new follow-up message, re-run agents to update proposals
+        next_status = (
+            "analyzing_agents"
+            if c["status"] in {"ai_self_service_attempt", "self_resolved", "awaiting_guest_confirmation", "awaiting_landlord_decision"}
+            else c["status"]
+        )
         insert_rows("cases", [[
             c["case_id"], c["unit_id"], c["reservation_id"], c["impacted_reservation_ids"],
             c["guest_name"], c["preferred_language"], c["source_channel"], c["title"],

@@ -32,7 +32,7 @@ def poll_dashboard(since: str | None = None):
     )
     solutions = query_dicts(
         "SELECT * FROM ("
-        "  SELECT * FROM case_solutions ORDER BY created_at DESC LIMIT 1 BY case_id, rank"
+        "  SELECT * FROM case_solutions ORDER BY updated_at DESC LIMIT 1 BY case_id, rank"
         ") ORDER BY case_id, rank ASC"
     )
     traces = query_dicts("SELECT * FROM agent_reasoning_traces ORDER BY created_at DESC LIMIT 200")
