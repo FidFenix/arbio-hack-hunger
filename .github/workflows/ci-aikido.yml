@@ -1,0 +1,50 @@
+name: CI & Aikido Security Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies & run tests
+        run: |
+          pip install -r requirements.txt
+          PYTHONPATH=. pytest -q tests/test_core.py
+          PYTHONPATH=. python db/seed_from_data.py --dry-run
+
+      - name: Set up Node 20 & build Landlord Web App
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: |
+          cd frontend/web_app
+          npm install
+          npm run build
+
+  aikido-security-gate:
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    if: ${{ secrets.AIKIDO_API_CLIENT_KEY != '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Aikido CI Security Scan
+        uses: AikidoSec/github-actions@v1
+        with:
+          api-key: ${{ secrets.AIKIDO_API_CLIENT_KEY }}
+          fail-on-severity: critical
