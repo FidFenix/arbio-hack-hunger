@@ -39,6 +39,10 @@ def run_context_and_policy(
     )
     landlord_constraints = [c for m in memory.get("case", []) for c in (m.get("landlord_constraints") or [])]
 
+    repair_signals = [s for s in signals if s.get("signal_type") == "cleaning_repair"]
+    recurring_unit_issue_count = len(repair_signals) + len(memory.get("unit", []))
+    is_recurring_unit = recurring_unit_issue_count >= 2
+
     return {
         "city": city,
         "building_part": building_part,
@@ -49,5 +53,7 @@ def run_context_and_policy(
         "ruled_out_emails": ruled_out_emails,
         "relocation_units": relocation_units,
         "landlord_constraints": landlord_constraints,
+        "recurring_unit_issue_count": recurring_unit_issue_count,
+        "is_recurring_unit": is_recurring_unit,
         "evidence_refs": [f"unit:{unit.get('unit_id', '')}"] + [e.split()[0] for e in matched_emails[:3]],
     }

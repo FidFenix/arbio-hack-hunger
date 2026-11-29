@@ -117,12 +117,92 @@ async def process_case(case_row: dict) -> None:
             (unit_ctx.get("unit") or {}).get("city", "Berlin"),
             intake.get("issue_summary") or latest_text,
             case_row.get("preferred_language", "en"),
-            "2026-11-28T13:00:00+01:00",
+            "",
             intake.get("recommended_trade_keywords") or None,
+            case_row.get("unit_id", ""),
+            case_id,
+            case_row.get("created_at"),
         ),
     )
     emit_progress_event(case_id, "ContextPolicyAgent", "agent_step_completed", f"SLA={ctx_policy['sla_tier']}, building_part={ctx_policy['building_part']}, relocations={len(ctx_policy['relocation_units'])}", trace_id)
     emit_progress_event(case_id, "ResourceReasoningAssignAgent", "agent_step_completed", res_assign.get("agent_note") or f"Assigned {len(res_assign['assigned_people'])} candidate(s)", trace_id)
+
+    # Same-building automatic dispatch merge: if an already-assigned field worker is going to the same building
+    # AFTER this request's creation date with matching expertise, merge & auto-assign directly!
+    merge_cand = res_assign.get("merge_candidate")
+    if merge_cand:
+        worker = merge_cand["worker"]
+        merged_dispatch_id = f"dsp-{uuid.uuid4().hex[:10]}"
+        merge_tag = f"[MERGED SAME BUILDING · {merge_cand['property_id']} · Paired with {merge_cand['existing_dispatch_id']}]"
+        instructions = f"{merge_tag} {intake.get('issue_summary') or latest_text}"
+        get_client().insert(
+            f"{db}.field_dispatches",
+            [[
+                merged_dispatch_id,
+                case_id,
+                case_row["unit_id"],
+                worker.get("role") or "Technician",
+                worker.get("role") or "Technician",
+                json.dumps([worker], ensure_ascii=False),
+                instructions,
+                merge_cand["due_at"],
+                merge_cand["scheduled_at"],
+                "assigned",
+                "",
+                "",
+                "",
+                "",
+                0.0,
+                0,
+                [],
+                now,
+                None,
+            ]],
+        )
+        visual_findings = (intake.get("visual_findings") or "").strip()
+        get_client().insert(
+            f"{db}.agent_reasoning_traces",
+            [[
+                trace_id, case_id, "same_building_auto_merge",
+                merge_cand["reason"],
+                json.dumps([
+                    {
+                        "agent_name": "IntakeTruthCheckAgent",
+                        "finding": intake.get("issue_summary") or latest_text,
+                        "visual_findings": visual_findings,
+                    },
+                    {
+                        "agent_name": "ResourceReasoningAssignAgent",
+                        "finding": merge_cand["reason"],
+                    },
+                ]),
+                res_assign["evidence_refs"],
+                "[]",
+                now,
+            ]],
+        )
+        get_client().insert(
+            f"{db}.cases",
+            [[
+                case_id, case_row["unit_id"], case_row["reservation_id"], case_row["impacted_reservation_ids"],
+                case_row["guest_name"], case_row["preferred_language"], case_row["source_channel"], case_row["title"],
+                ctx_policy["sla_tier"], 90.0 if ctx_policy["sla_tier"] == "Urgent" else 75.0,
+                "dispatched", judge["accuracy_score"], "building",
+                0, case_row["owner_consent_at"], merged_dispatch_id, case_row["created_at"], now, None
+            ]],
+        )
+        get_client().insert(
+            f"{db}.guest_interactions",
+            [[
+                f"int-{uuid.uuid4().hex[:10]}", case_id, case_row["reservation_id"], "ai_agent", "text",
+                case_row["preferred_language"],
+                f"Good news! Our specialist {worker.get('name')} is already scheduled to visit your building on {merge_cand['scheduled_at']} and has been assigned to fix your issue during the same visit.",
+                f"Good news! Our specialist {worker.get('name')} is already scheduled to visit your building on {merge_cand['scheduled_at']} and has been assigned to fix your issue during the same visit.",
+                "", "{}", [], 0, now
+            ]],
+        )
+        emit_progress_event(case_id, "ResourceReasoningAssignAgent", "agent_step_completed", f"Merged into same-building visit with {worker.get('name')} ({merged_dispatch_id})", trace_id)
+        return
 
     # Stage 3: ProposalRankerAgent (Gemini tailored proposals + High-to-Low Top 3)
     emit_progress_event(case_id, "ProposalRankerAgent", "agent_step_started", "Generating & ranking tailored Top 3 proposals...", trace_id)
@@ -162,13 +242,18 @@ async def process_case(case_row: dict) -> None:
             now,
         ]],
     )
+    next_case_status = (
+        "awaiting_guest_input"
+        if (intake.get("needs_more_info") and not intake.get("safety_cues"))
+        else "awaiting_landlord_decision"
+    )
     get_client().insert(
         f"{db}.cases",
         [[
             case_id, case_row["unit_id"], case_row["reservation_id"], case_row["impacted_reservation_ids"],
             case_row["guest_name"], case_row["preferred_language"], case_row["source_channel"], case_row["title"],
             ctx_policy["sla_tier"], 90.0 if ctx_policy["sla_tier"] == "Urgent" else 70.0,
-            "awaiting_landlord_decision", judge["accuracy_score"], ctx_policy["root_cause_type"],
+            next_case_status, judge["accuracy_score"], ctx_policy["root_cause_type"],
             1 if top_3[0]["requires_owner_consent"] else 0, case_row["owner_consent_at"],
             case_row["selected_option_id"], case_row["created_at"], now, None
         ]],

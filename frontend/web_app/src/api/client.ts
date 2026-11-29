@@ -45,11 +45,25 @@ export async function selectOption(caseId: string, solution_id: string, owner_co
   return res.json();
 }
 
+export async function closeCase(caseId: string) {
+  const res = await fetch(`${API_BASE}/api/v1/cases/${caseId}/close`, {
+    method: 'POST',
+  });
+  return res.json();
+}
+
 export async function sendDispatchChat(dispatchId: string, text: string) {
   const res = await fetch(`${API_BASE}/api/v1/dispatches/${dispatchId}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sender_role: 'landlord', sender_name: 'Supervisor', text }),
+  });
+  return res.json();
+}
+
+export async function chaseDispatch(dispatchId: string, escalate = false) {
+  const res = await fetch(`${API_BASE}/api/v1/dispatches/${dispatchId}/chase?escalate=${escalate ? 'true' : 'false'}`, {
+    method: 'POST',
   });
   return res.json();
 }

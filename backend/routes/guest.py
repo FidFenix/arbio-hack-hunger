@@ -106,7 +106,7 @@ def intake_text(req: GuestIntakeTextRequest):
         # If guest sends a new follow-up message, re-run agents to update proposals
         next_status = (
             "analyzing_agents"
-            if c["status"] in {"ai_self_service_attempt", "self_resolved", "awaiting_guest_confirmation", "awaiting_landlord_decision"}
+            if c["status"] in {"ai_self_service_attempt", "self_resolved", "awaiting_guest_confirmation", "awaiting_guest_input", "awaiting_landlord_decision"}
             else c["status"]
         )
         insert_rows("cases", [[
@@ -185,7 +185,7 @@ async def intake_media(
         c = existing[0]
         next_status = (
             "analyzing_agents"
-            if c["status"] in {"ai_self_service_attempt", "self_resolved", "awaiting_guest_confirmation", "awaiting_landlord_decision"}
+            if c["status"] in {"ai_self_service_attempt", "self_resolved", "awaiting_guest_confirmation", "awaiting_guest_input", "awaiting_landlord_decision"}
             else c["status"]
         )
         insert_rows("cases", [[

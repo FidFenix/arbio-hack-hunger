@@ -4,11 +4,12 @@ from __future__ import annotations
 from backend.models.schemas import CaseStatus, DispatchStatus
 
 ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, set[CaseStatus]] = {
-    "intake": {"ai_self_service_attempt", "analyzing_agents"},
+    "intake": {"ai_self_service_attempt", "analyzing_agents", "awaiting_guest_input", "dispatched"},
     "ai_self_service_attempt": {"self_resolved", "analyzing_agents"},
     "self_resolved": {"analyzing_agents"},
-    "analyzing_agents": {"awaiting_landlord_decision", "ai_self_service_attempt"},
-    "awaiting_landlord_decision": {"analyzing_agents", "dispatched", "awaiting_guest_confirmation"},
+    "analyzing_agents": {"awaiting_landlord_decision", "awaiting_guest_input", "ai_self_service_attempt", "dispatched"},
+    "awaiting_guest_input": {"analyzing_agents", "awaiting_landlord_decision", "dispatched", "closed"},
+    "awaiting_landlord_decision": {"analyzing_agents", "awaiting_guest_input", "dispatched", "awaiting_guest_confirmation"},
     "dispatched": {"in_progress_field", "analyzing_agents"},
     "in_progress_field": {"analyzing_agents", "awaiting_guest_confirmation"},
     "awaiting_guest_confirmation": {"closed", "analyzing_agents"},

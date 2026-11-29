@@ -1,9 +1,10 @@
 """Agent 4: ResourceReasoningAssignAgent — Grounded ClickHouse lookup + Gemini reasoning + Tavily fallback."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from agents.tools.clickhouse_tools import score_people_from_clickhouse
+from agents.tools.clickhouse_tools import find_same_building_merge_candidate, score_people_from_clickhouse
 from agents.tools.gemini_client import call_gemini_json
 from agents.tools.tavily_search import search_external_specialists
 
@@ -26,9 +27,14 @@ def run_resource_assignment(
     city: str,
     issue_text: str,
     language: str = "en",
-    due_at: str = "2026-11-28T13:00:00+01:00",
+    due_at: str = "",
     recommended_keywords: list[str] | None = None,
+    unit_id: str = "",
+    case_id: str = "",
+    request_created_at: Any = None,
 ) -> dict[str, Any]:
+    if not due_at:
+        due_at = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat(timespec="minutes")
     lower = issue_text.lower()
     keywords: list[str] = list(recommended_keywords or [])
     trade = "property maintenance"
@@ -46,6 +52,25 @@ def run_resource_assignment(
         trade = "locksmith smart lock repair"
     elif not keywords:
         keywords, trade = ["field", "property", "clean"], "property maintenance"
+
+    # Check if an already-assigned field worker is going to the SAME building AFTER this request date
+    merge_candidate = find_same_building_merge_candidate(
+        unit_id=unit_id,
+        case_id=case_id,
+        request_created_at=request_created_at,
+        required_keywords=keywords,
+    )
+    if merge_candidate:
+        w = dict(merge_candidate["worker"])
+        w["due_at"] = merge_candidate["due_at"] or due_at
+        w["assignment_reason"] = merge_candidate["reason"]
+        return {
+            "assigned_people": [w],
+            "used_tavily": False,
+            "evidence_refs": [f"person:{w.get('person_id', '')}", f"merged_dispatch:{merge_candidate['existing_dispatch_id']}"],
+            "agent_note": merge_candidate["reason"],
+            "merge_candidate": merge_candidate,
+        }
 
     candidates = score_people_from_clickhouse(city=city, required_keywords=keywords, language=language)
     assigned: list[dict[str, Any]] = []

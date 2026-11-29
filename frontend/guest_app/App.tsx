@@ -59,6 +59,7 @@ export default function App() {
   const [search, setSearch] = useState('');
 
   const [caseId, setCaseId] = useState<string | null>(null);
+  const [caseStatus, setCaseStatus] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [messages, setMessages] = useState<any[]>([]);
   const [isRecording, setIsRecording] = useState(false);
@@ -97,12 +98,23 @@ export default function App() {
   useEffect(() => {
     if (!caseId) {
       setMessages([]);
+      setCaseStatus(null);
       return;
     }
     const poll = async () => {
       const res = await fetch(`${API_BASE}/api/v1/guest/poll?case_id=${caseId}`);
       if (res.ok) {
         const data = await res.json();
+        const st = data.case?.status || null;
+        if (st === 'closed') {
+          // Issue was closed as solved — clear chat so it disappears for the guest
+          setCaseId(null);
+          setCaseStatus(null);
+          setMessages([]);
+          loadGuests();
+          return;
+        }
+        setCaseStatus(st);
         setMessages(data.messages || []);
       }
     };
@@ -110,6 +122,37 @@ export default function App() {
     const id = setInterval(poll, 2000);
     return () => clearInterval(id);
   }, [caseId]);
+
+  const confirmResolution = async (confirmedFixed: boolean) => {
+    if (!caseId) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/cases/${caseId}/guest-confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          confirmed_fixed: confirmedFixed,
+          note: confirmedFixed ? 'Guest confirmed the issue is fixed.' : 'Guest reported the issue is still not fixed.',
+        }),
+      });
+      const data = await res.json();
+      if (confirmedFixed) {
+        Alert.alert('Glad it’s fixed! 🎉', 'Your ticket has been marked as resolved.');
+        if (data.status === 'closed') {
+          setCaseId(null);
+          setCaseStatus(null);
+          setMessages([]);
+        } else {
+          setCaseStatus(data.status || 'self_resolved');
+        }
+        loadGuests();
+      } else {
+        setCaseStatus('analyzing_agents');
+        Alert.alert('Escalated right away', 'We are escalating this to our operations team and specialist right now.');
+      }
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'Could not submit confirmation.');
+    }
+  };
 
   const switchGuest = (g: GuestProfile) => {
     setSelectedGuest(g);
@@ -260,11 +303,11 @@ export default function App() {
         >
           <View style={{ flex: 1 }}>
             <Text style={styles.profileName}>
-              👤 {selectedGuest ? selectedGuest.guest_name : loadError ? 'Tap to retry loading guests' : 'Loading guests...'}
+              🧳 {selectedGuest ? selectedGuest.guest_name : loadError ? 'Tap to retry loading guests' : 'Loading guests...'}
             </Text>
             {selectedGuest ? (
               <Text style={styles.profileMeta}>
-                {selectedGuest.unit_name} · {selectedGuest.city || selectedGuest.unit_id} ({selectedGuest.preferred_language.toUpperCase()})
+                🏠 {selectedGuest.unit_name} · {selectedGuest.city || selectedGuest.unit_id} ({selectedGuest.preferred_language.toUpperCase()})
               </Text>
             ) : loadError ? (
               <Text style={[styles.profileMeta, { color: '#fca5a5' }]}>{loadError}</Text>
@@ -274,21 +317,49 @@ export default function App() {
         </TouchableOpacity>
 
         <ScrollView style={styles.chat} keyboardShouldPersistTaps="handled">
-          {messages.map((m) => (
-            <View key={m.interaction_id} style={styles.bubble}>
-              <Text style={styles.role}>
-                {m.sender_role === 'guest' ? selectedGuest?.guest_name || 'Guest' : m.sender_role} ({m.input_mode})
-              </Text>
-              <Text>{m.text_en || m.raw_or_transcript_native}</Text>
+          {messages.length === 0 && selectedGuest && (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyText}>Hi {selectedGuest.guest_name} 👋</Text>
+              <Text style={styles.emptySub}>Send a message, voice note, or photo/video below — we're here to help.</Text>
             </View>
-          ))}
+          )}
+          {messages.map((m) => {
+            const isGuest = m.sender_role === 'guest';
+            const isAi = m.sender_role === 'ai_agent';
+            return (
+              <View
+                key={m.interaction_id}
+                style={[styles.bubble, isGuest ? styles.guestBubble : isAi ? styles.aiBubble : styles.landlordBubble]}
+              >
+                <Text style={styles.role}>
+                  {isGuest ? `🧳 ${selectedGuest?.guest_name || 'You'}` : isAi ? '🤖 Arbio AI Assistant' : '🏠 Landlord'} · {m.input_mode}
+                </Text>
+                <Text style={styles.msgText}>{m.text_en || m.raw_or_transcript_native || (m.media_urls?.length ? '📎 Media attachment sent' : '')}</Text>
+              </View>
+            );
+          })}
         </ScrollView>
 
+        {/* #2 One-Tap Guest Resolution Confirmation Banner */}
+        {caseId && (caseStatus === 'awaiting_guest_confirmation' || caseStatus === 'ai_self_service_attempt') && (
+          <View style={styles.confirmBanner}>
+            <Text style={styles.confirmTitle}>
+              {caseStatus === 'ai_self_service_attempt'
+                ? '🤖 Did our AI answer solve your question?'
+                : '🔧 Our team finished the fix — is everything working now?'}
+            </Text>
+            <View style={styles.confirmRow}>
+              <Button title="✅ Yes, it's fixed!" color="#16a34a" onPress={() => confirmResolution(true)} />
+              <Button title="❌ Still not fixed" color="#dc2626" onPress={() => confirmResolution(false)} />
+            </View>
+          </View>
+        )}
+
         <View style={styles.row}>
-          <Button title={isRecording ? '⏹️ Stop Voice' : '🎙️ Voice'} color={isRecording ? '#dc2626' : undefined} onPress={toggleGradiumVoice} />
-          <Button title="📷 Photo" onPress={() => captureFromCamera('image')} />
-          <Button title="🎥 Video" onPress={() => captureFromCamera('video')} />
-          <Button title="🖼️ Gallery" onPress={pickFromGallery} />
+          <Button title={isRecording ? '⏹️ Stop Voice' : '🎙️ Voice'} color={isRecording ? '#dc2626' : '#4f46e5'} onPress={toggleGradiumVoice} />
+          <Button title="📷 Photo" color="#0f172a" onPress={() => captureFromCamera('image')} />
+          <Button title="🎥 Video" color="#0f172a" onPress={() => captureFromCamera('video')} />
+          <Button title="🖼️ Gallery" color="#334155" onPress={pickFromGallery} />
         </View>
         <View style={styles.row}>
           <TextInput
@@ -299,15 +370,15 @@ export default function App() {
             numberOfLines={4}
             placeholder="Describe your issue or use Gradium voice..."
           />
-          <Button title="Send" onPress={sendText} />
+          <Button title="Send" color="#4f46e5" onPress={sendText} />
         </View>
       </KeyboardAvoidingView>
 
       {/* Guest Simulator Picker Modal */}
-      <Modal visible={pickerOpen} animationType="slide">
+      <Modal visible={pickerOpen} animationType="slide" onRequestClose={() => setPickerOpen(false)}>
         <SafeAreaView style={styles.modalRoot}>
           <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Simulate Guest ({guests.length})</Text>
+            <Text style={styles.modalTitle}>Switch Guest ({guests.length})</Text>
             <Button title="Close" onPress={() => setPickerOpen(false)} />
           </View>
           <TextInput
@@ -320,14 +391,27 @@ export default function App() {
             data={filteredGuests}
             keyExtractor={(g) => g.reservation_id}
             renderItem={({ item }) => (
-              <TouchableOpacity style={styles.guestItem} onPress={() => switchGuest(item)}>
-                <Text style={styles.guestName}>{item.guest_name}</Text>
-                <Text style={styles.guestSub}>
-                  {item.unit_name} · {item.city} {item.building_part ? `(${item.building_part})` : ''}
-                </Text>
-                <Text style={styles.guestDates}>
-                  {item.arrival_date} → {item.departure_date} · Lang: {item.preferred_language.toUpperCase()}
-                </Text>
+              <TouchableOpacity
+                style={[
+                  styles.guestRow,
+                  selectedGuest?.reservation_id === item.reservation_id && styles.guestRowActive,
+                ]}
+                onPress={() => switchGuest(item)}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.guestName}>🧳 {item.guest_name}</Text>
+                  <Text style={styles.guestSub}>
+                    🏠 {item.unit_name} · {item.city || item.unit_id} {item.building_part ? `(${item.building_part})` : ''}
+                  </Text>
+                  <Text style={styles.guestDates}>
+                    📅 {item.arrival_date} → {item.departure_date} · 🌐 {item.preferred_language.toUpperCase()}
+                  </Text>
+                </View>
+                {item.active_case_id && (
+                  <View style={styles.activeBadge}>
+                    <Text style={styles.activeBadgeText}>Active</Text>
+                  </View>
+                )}
               </TouchableOpacity>
             )}
           />
@@ -343,27 +427,45 @@ const styles = StyleSheet.create({
   profileBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#eef2ff',
-    borderColor: '#c7d2fe',
-    borderWidth: 1,
-    borderRadius: 10,
+    backgroundColor: '#0f172a',
+    borderRadius: 12,
     padding: 12,
     marginBottom: 12,
   },
-  profileName: { fontSize: 15, fontWeight: '700', color: '#1e1b4b' },
-  profileMeta: { fontSize: 12, color: '#4338ca', marginTop: 2 },
-  switchBtn: { fontSize: 13, fontWeight: '700', color: '#4f46e5', paddingLeft: 8 },
+  profileName: { fontSize: 16, fontWeight: '700', color: '#ffffff' },
+  profileMeta: { fontSize: 12, color: '#cbd5e1', marginTop: 2 },
+  switchBtn: { fontSize: 13, fontWeight: '700', color: '#a5b4fc', marginLeft: 8 },
   chat: { flex: 1, marginBottom: 12 },
-  bubble: { backgroundColor: '#fff', padding: 10, borderRadius: 8, marginBottom: 8 },
-  role: { fontSize: 11, fontWeight: '700', color: '#4f46e5', marginBottom: 2 },
+  emptyCard: { backgroundColor: '#fff', padding: 18, borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', alignItems: 'center' },
+  emptyText: { fontWeight: '700', color: '#0f172a', fontSize: 15 },
+  emptySub: { color: '#64748b', fontSize: 12, marginTop: 4, textAlign: 'center' },
+  bubble: { padding: 10, borderRadius: 10, marginBottom: 8, borderWidth: 1 },
+  guestBubble: { backgroundColor: '#f1f5f9', borderColor: '#e2e8f0' },
+  aiBubble: { backgroundColor: '#eef2ff', borderColor: '#c7d2fe' },
+  landlordBubble: { backgroundColor: '#ecfdf5', borderColor: '#a7f3d0' },
+  role: { fontSize: 11, fontWeight: '700', color: '#334155', marginBottom: 3 },
+  msgText: { fontSize: 14, color: '#0f172a' },
+  confirmBanner: {
+    backgroundColor: '#ecfdf5',
+    borderColor: '#6ee7b7',
+    borderWidth: 1.5,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 10,
+  },
+  confirmTitle: { fontSize: 13, fontWeight: '700', color: '#065f46', marginBottom: 8 },
+  confirmRow: { flexDirection: 'row', justifyContent: 'space-around', gap: 8 },
   row: { flexDirection: 'row', gap: 8, marginBottom: 8, alignItems: 'center' },
   input: { flex: 1, minHeight: 110, textAlignVertical: 'top', backgroundColor: '#fff', borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 10 },
-  modalRoot: { flex: 1, padding: 16, backgroundColor: '#f8fafc' },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  modalTitle: { fontSize: 18, fontWeight: '700' },
-  searchInput: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 10, marginBottom: 12 },
-  guestItem: { backgroundColor: '#fff', padding: 12, borderRadius: 10, marginBottom: 8, borderWidth: 1, borderColor: '#e2e8f0' },
+  modalRoot: { flex: 1, padding: 16, backgroundColor: '#ffffff' },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  modalTitle: { fontSize: 18, fontWeight: '700', color: '#0f172a' },
+  searchInput: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 10, marginBottom: 12 },
+  guestRow: { flexDirection: 'row', alignItems: 'center', padding: 12, borderBottomWidth: 1, borderBottomColor: '#e2e8f0' },
+  guestRowActive: { backgroundColor: '#eef2ff' },
   guestName: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
-  guestSub: { fontSize: 13, color: '#334155', marginTop: 2 },
+  guestSub: { fontSize: 12, color: '#475569', marginTop: 2 },
   guestDates: { fontSize: 11, color: '#64748b', marginTop: 2 },
+  activeBadge: { backgroundColor: '#dcfce7', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, marginLeft: 8 },
+  activeBadgeText: { color: '#166534', fontWeight: '700', fontSize: 12 },
 });

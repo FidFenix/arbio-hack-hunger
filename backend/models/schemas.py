@@ -9,6 +9,7 @@ CaseStatus = Literal[
     "ai_self_service_attempt",
     "self_resolved",
     "analyzing_agents",
+    "awaiting_guest_input",
     "awaiting_landlord_decision",
     "dispatched",
     "in_progress_field",
