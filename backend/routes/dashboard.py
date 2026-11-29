@@ -16,6 +16,7 @@ from backend.models.schemas import (
     LandlordReanalyzeRequest,
     SelectOptionRequest,
 )
+from backend.services.agent_trigger import trigger_agents
 from backend.services.dispatcher import create_dispatches_for_option
 from backend.services.state_machine import validate_case_transition
 
@@ -24,8 +25,16 @@ router = APIRouter(prefix="/api/v1", tags=["dashboard"])
 
 @router.get("/poll/dashboard")
 def poll_dashboard(since: str | None = None):
-    cases = query_dicts("SELECT * FROM cases FINAL ORDER BY urgency_score DESC, updated_at DESC")
-    solutions = query_dicts("SELECT * FROM case_solutions FINAL ORDER BY case_id, rank ASC")
+    cases = query_dicts(
+        "SELECT * FROM ("
+        "  SELECT * FROM cases ORDER BY updated_at DESC LIMIT 1 BY case_id"
+        ") ORDER BY urgency_score DESC, updated_at DESC"
+    )
+    solutions = query_dicts(
+        "SELECT * FROM ("
+        "  SELECT * FROM case_solutions ORDER BY created_at DESC LIMIT 1 BY case_id, rank"
+        ") ORDER BY case_id, rank ASC"
+    )
     traces = query_dicts("SELECT * FROM agent_reasoning_traces ORDER BY created_at DESC LIMIT 200")
     people = query_dicts("SELECT person_id, name, department, city, languages, shift_availability, experience_tags FROM people_snapshot FINAL WHERE is_available = 1")
     return {
@@ -61,7 +70,7 @@ async def stream_agent_progress(case_id: str):
                     }
                     yield f"data: {json.dumps(payload)}\n\n"
 
-            case_rows = query_dicts("SELECT status FROM cases FINAL WHERE case_id = %(cid)s", {"cid": case_id})
+            case_rows = query_dicts("SELECT status FROM cases WHERE case_id = %(cid)s ORDER BY updated_at DESC LIMIT 1", {"cid": case_id})
             if case_rows and case_rows[0]["status"] not in {"intake", "analyzing_agents"}:
                 yield f"event: done\ndata: {json.dumps({'status': case_rows[0]['status']})}\n\n"
                 break
@@ -72,7 +81,7 @@ async def stream_agent_progress(case_id: str):
 
 @router.post("/cases/{case_id}/messages")
 def send_landlord_message(case_id: str, req: LandlordMessageRequest):
-    rows = query_dicts("SELECT reservation_id FROM cases FINAL WHERE case_id = %(cid)s", {"cid": case_id})
+    rows = query_dicts("SELECT reservation_id FROM cases WHERE case_id = %(cid)s ORDER BY updated_at DESC LIMIT 1", {"cid": case_id})
     if not rows:
         raise HTTPException(status_code=404, detail="Case not found")
     now = datetime.now(timezone.utc)
@@ -90,7 +99,7 @@ def send_landlord_message(case_id: str, req: LandlordMessageRequest):
 
 @router.post("/cases/{case_id}/reanalyze")
 def reanalyze_with_landlord_context(case_id: str, req: LandlordReanalyzeRequest):
-    rows = query_dicts("SELECT * FROM cases FINAL WHERE case_id = %(cid)s", {"cid": case_id})
+    rows = query_dicts("SELECT * FROM cases WHERE case_id = %(cid)s ORDER BY updated_at DESC LIMIT 1", {"cid": case_id})
     if not rows:
         raise HTTPException(status_code=404, detail="Case not found")
     c = rows[0]
@@ -113,12 +122,13 @@ def reanalyze_with_landlord_context(case_id: str, req: LandlordReanalyzeRequest)
         "landlord_reanalyze", "", req.additional_context[:160],
         json.dumps({"additional_context": req.additional_context}), now
     ]])
+    trigger_agents(case_id)
     return {"case_id": case_id, "status": "analyzing_agents"}
 
 
 @router.post("/cases/{case_id}/select-option")
 def select_solution_option(case_id: str, req: SelectOptionRequest):
-    cases = query_dicts("SELECT * FROM cases FINAL WHERE case_id = %(cid)s", {"cid": case_id})
+    cases = query_dicts("SELECT * FROM cases WHERE case_id = %(cid)s ORDER BY updated_at DESC LIMIT 1", {"cid": case_id})
     if not cases:
         raise HTTPException(status_code=404, detail="Case not found")
     sols = query_dicts(

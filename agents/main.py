@@ -21,6 +21,9 @@ from agents.tools.memory_store import hydrate_memory, write_memory
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("arbio.orchestrator")
 
+# Track exact (guest, latest_query) fingerprints already processed per case_id to prevent redundant agent runs
+_processed_fingerprints: dict[str, str] = {}
+
 
 async def process_case(case_row: dict) -> None:
     db = get_agent_settings().clickhouse_database
@@ -28,11 +31,17 @@ async def process_case(case_row: dict) -> None:
     trace_id = f"trc-{uuid.uuid4().hex[:10]}"
     now = datetime.now(timezone.utc)
 
+    interactions = query_dicts("SELECT * FROM guest_interactions WHERE case_id = %(cid)s ORDER BY created_at ASC", {"cid": case_id})
+    latest_text = interactions[-1]["text_en"] if interactions else case_row.get("title", "")
+    fingerprint = f"{case_row.get('guest_name', '')}|{case_row.get('status', '')}|{latest_text.strip().lower()}"
+    if _processed_fingerprints.get(case_id) == fingerprint:
+        log.info("Skipping duplicate agent run for %s (exact same query already analyzed)", case_id)
+        return
+    _processed_fingerprints[case_id] = fingerprint
+
     emit_progress_event(case_id, "OrchestratorAgent", "agent_step_started", "Hydrating case & landlord memory...", trace_id)
     memory = hydrate_memory(case_id=case_id, unit_id=case_row.get("unit_id", ""), guest_id=case_row.get("guest_name", ""))
     unit_ctx = fetch_unit_context(case_row.get("unit_id", ""))
-    interactions = query_dicts("SELECT * FROM guest_interactions WHERE case_id = %(cid)s ORDER BY created_at ASC", {"cid": case_id})
-    latest_text = interactions[-1]["text_en"] if interactions else case_row.get("title", "")
     media_urls = [u for m in interactions for u in (m.get("media_urls") or [])]
 
     # Stage 1A: Intake & Truth-Check
@@ -130,49 +139,91 @@ async def process_case(case_row: dict) -> None:
     emit_progress_event(case_id, "ProposalRankerAgent", "agent_step_completed", f"Top 3 ready — Rank #1: {top_3[0]['title']} ({top_3[0]['final_score']})", trace_id)
 
 
-async def orchestrator_loop() -> None:
-    s = get_agent_settings()
-    log.info("OrchestratorAgent started (poll=%ss, SIMULATED_NOW=%s)", s.agent_poll_interval_sec, s.simulated_now)
+_trigger_queue: asyncio.Queue[str] = asyncio.Queue()
+
+
+async def handle_case_trigger(case_id: str) -> str:
+    """Process a single case only if its latest state is intake or analyzing_agents."""
+    rows = query_dicts(
+        "SELECT * FROM cases WHERE case_id = %(cid)s ORDER BY updated_at DESC LIMIT 1",
+        {"cid": case_id},
+    )
+    if rows and rows[0]["status"] in {"intake", "analyzing_agents"}:
+        await process_case(rows[0])
+        return "processed"
+    status = rows[0]["status"] if rows else "missing"
+    log.info("Ignoring trigger for %s (latest status=%s)", case_id, status)
+    return f"ignored:{status}"
+
+
+async def worker_loop() -> None:
+    """Event-driven worker for startup-queued cases; sleeps completely idle otherwise."""
+    log.info("OrchestratorAgent ready (event-driven mode — runs ONLY on conversation state changes)")
     while True:
+        case_id = await _trigger_queue.get()
         try:
-            pending = query_dicts("SELECT * FROM cases FINAL WHERE status IN ('intake','analyzing_agents') ORDER BY updated_at ASC LIMIT 5")
-            for c in pending:
-                await process_case(c)
+            await handle_case_trigger(case_id)
         except Exception as exc:
-            log.warning("Orchestrator loop error: %s", exc)
-        await asyncio.sleep(s.agent_poll_interval_sec)
+            log.warning("Orchestrator error for %s: %s", case_id, exc)
+        finally:
+            _trigger_queue.task_done()
 
 
-async def border_watcher_loop() -> None:
-    s = get_agent_settings()
-    while True:
-        try:
-            created = await asyncio.to_thread(scan_border_cases)
-            if created:
-                log.info("BorderCaseWatcherAgent created proactive cases: %s", created)
-        except Exception as exc:
-            log.warning("Border watcher error: %s", exc)
-        await asyncio.sleep(s.border_watcher_interval_sec)
+async def startup_sync() -> None:
+    """One-time startup check: handle any unprocessed border signals & pending intake cases once."""
+    try:
+        created = await asyncio.to_thread(scan_border_cases)
+        if created:
+            log.info("Startup BorderCaseWatcher created: %s", created)
+        pending = query_dicts(
+            "SELECT * FROM ("
+            "  SELECT * FROM cases ORDER BY updated_at DESC LIMIT 1 BY case_id"
+            ") WHERE status IN ('intake','analyzing_agents') ORDER BY updated_at ASC LIMIT 20"
+        )
+        for c in pending:
+            await _trigger_queue.put(c["case_id"])
+    except Exception as exc:
+        log.warning("Startup sync error: %s", exc)
 
 
-async def health_server() -> None:
-    """Minimal HTTP health responder on $PORT so GCP Cloud Run startup probes succeed."""
+async def http_server() -> None:
+    """HTTP server on $PORT: serves /health and event-driven POST /trigger."""
     port = int(os.getenv("PORT", "8080"))
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await reader.read(1024)
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok")
-        await writer.drain()
-        writer.close()
+        try:
+            raw = await reader.read(8192)
+            text = raw.decode("utf-8", errors="ignore")
+            first_line = text.splitlines()[0] if text else ""
+            if first_line.startswith("POST /trigger"):
+                body = text.split("\r\n\r\n", 1)[1] if "\r\n\r\n" in text else "{}"
+                data = json.loads(body or "{}")
+                cid = (data.get("case_id") or "").strip()
+                outcome = await handle_case_trigger(cid) if cid else "missing_case_id"
+                resp = json.dumps({"outcome": outcome, "case_id": cid}).encode("utf-8")
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                    + str(len(resp)).encode()
+                    + b"\r\n\r\n"
+                    + resp
+                )
+            else:
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok")
+            await writer.drain()
+        except Exception as exc:
+            log.warning("HTTP handler error: %s", exc)
+        finally:
+            writer.close()
 
     server = await asyncio.start_server(handle, "0.0.0.0", port)
-    log.info("Health server listening on 0.0.0.0:%s", port)
+    log.info("Event-driven HTTP server listening on 0.0.0.0:%s", port)
     async with server:
         await server.serve_forever()
 
 
 async def main() -> None:
-    await asyncio.gather(health_server(), orchestrator_loop(), border_watcher_loop())
+    await startup_sync()
+    await asyncio.gather(http_server(), worker_loop())
 
 
 if __name__ == "__main__":

@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS arbio.cases (
     updated_at DateTime64(3, 'UTC') DEFAULT now64(3),
     closed_at Nullable(DateTime64(3, 'UTC'))
 ) ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY (status, urgency_score, updated_at, case_id);
+ORDER BY (case_id);
 
 CREATE TABLE IF NOT EXISTS arbio.guest_interactions (
     interaction_id String,
@@ -189,7 +189,7 @@ CREATE TABLE IF NOT EXISTS arbio.field_dispatches (
     updated_at DateTime64(3, 'UTC') DEFAULT now64(3),
     resolved_at Nullable(DateTime64(3, 'UTC'))
 ) ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY (assigned_team, status, updated_at, dispatch_id);
+ORDER BY (dispatch_id);
 
 CREATE TABLE IF NOT EXISTS arbio.dispatch_messages (
     message_id String,

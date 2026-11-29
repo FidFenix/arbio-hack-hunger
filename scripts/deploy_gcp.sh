@@ -34,10 +34,16 @@ for raw in Path(".env").read_text().splitlines():
     if not s or s.startswith("#") or "=" not in s:
         continue
     k, v = s.split("=", 1)
-    k, v = k.strip(), v.strip().strip('"').strip("'")
+    k = k.strip()
+    v = v.strip()
+    if v and v[0] in ('"', "'") and v[-1] == v[0]:
+        v = v[1:-1]
+    elif " #" in v:
+        v = v.split(" #", 1)[0].strip()
     if k in {"PORT", "VITE_API_BASE_URL", "EXPO_PUBLIC_API_BASE_URL", "GOOGLE_APPLICATION_CREDENTIALS"}:
         continue
-    lines.append(f'{k}: "{v}"')
+    v_escaped = v.replace("\\", "\\\\").replace('"', '\\"')
+    lines.append(f'{k}: "{v_escaped}"')
 Path("/tmp/arbio-cloudrun-env.yaml").write_text("\n".join(lines) + "\n")
 PYEOF
 
@@ -54,16 +60,20 @@ gcloud run deploy arbio-backend \
 BACKEND_URL=$(gcloud run services describe arbio-backend --region "$REGION" --format='value(status.url)')
 echo "    Backend live at: $BACKEND_URL"
 
-echo "==> 2/3 Building locally (linux/amd64) & deploying arbio-agents..."
+echo "==> 2/3 Building locally (linux/amd64) & deploying arbio-agents (event-driven)..."
 docker build --platform linux/amd64 -t "${IMAGE_BASE}/agents:latest" agents/
 docker push "${IMAGE_BASE}/agents:latest"
 gcloud run deploy arbio-agents \
   --image "${IMAGE_BASE}/agents:latest" \
   --region "$REGION" \
-  --min-instances 1 \
-  --no-cpu-throttling \
-  --no-allow-unauthenticated \
+  --allow-unauthenticated \
   --env-vars-file "$ENV_YAML"
+
+AGENTS_URL=$(gcloud run services describe arbio-agents --region "$REGION" --format='value(status.url)')
+echo "    Agents trigger endpoint: $AGENTS_URL/trigger"
+gcloud run services update arbio-backend \
+  --region "$REGION" \
+  --update-env-vars "AGENTS_SERVICE_URL=${AGENTS_URL}" >/dev/null
 
 echo "==> 3/3 Building locally (linux/amd64) & deploying arbio-web-app..."
 docker build --platform linux/amd64 \

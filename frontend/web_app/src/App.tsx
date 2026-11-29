@@ -26,7 +26,9 @@ export default function App() {
     refetchInterval: 3000,
   });
 
-  const allCases = dash?.cases || [];
+  const allCases = Array.from(
+    new Map((dash?.cases || []).map((c: any) => [c.case_id, c])).values(),
+  );
   const filtered = allCases.filter((c: any) => {
     if (tab === 'live') return ['intake', 'analyzing_agents', 'awaiting_landlord_decision'].includes(c.status);
     if (tab === 'active') return ['dispatched', 'in_progress_field', 'awaiting_guest_confirmation'].includes(c.status);

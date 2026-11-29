@@ -150,18 +150,25 @@ def seed_all(dry_run: bool = False) -> dict[str, int]:
     res_rows = []
     for r in reservations:
         guest = r.get("guest") or {}
+        full_name = (
+            guest.get("fullName")
+            or guest.get("name")
+            or f"{guest.get('firstName') or ''} {guest.get('lastName') or ''}".strip()
+            or r.get("guestName")
+            or ""
+        )
         res_rows.append([
             str(r.get("resourceId", "")),
             str(r.get("unitResourceId", "")),
             str(r.get("listingName", "")),
-            str(guest.get("name") or r.get("guestName") or ""),
+            str(full_name),
             str(guest.get("email") or ""),
-            str(guest.get("preferredLanguage") or "en"),
+            str(guest.get("preferredLanguage") or guest.get("language") or "en"),
             str(r.get("channelName") or ""),
             str(r.get("checkInDate") or r.get("arrivalDate") or ""),
             str(r.get("checkOutDate") or r.get("departureDate") or ""),
-            str(r.get("paymentStatus") or ""),
-            str(r.get("status") or ""),
+            str(r.get("paymentStatus") or r.get("paymentState") or ""),
+            str(r.get("status") or r.get("lifecycleState") or ""),
             float(r.get("totalPrice") or 0.0),
             now,
         ])

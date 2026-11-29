@@ -9,6 +9,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from backend.db.client import insert_rows, query_dicts
 from backend.models.schemas import GuestConfirmRequest, GuestIntakeTextRequest
+from backend.services.agent_trigger import trigger_agents
 from backend.services.media_storage import store_media_bytes
 from backend.services.state_machine import validate_case_transition
 
@@ -29,8 +30,9 @@ def list_guests():
     unit_map = {u["unit_id"]: u for u in units}
 
     active_cases = query_dicts(
-        "SELECT case_id, reservation_id, status FROM cases FINAL "
-        "WHERE status != 'closed' ORDER BY updated_at DESC"
+        "SELECT case_id, reservation_id, status FROM ("
+        "  SELECT case_id, reservation_id, status, updated_at FROM cases ORDER BY updated_at DESC LIMIT 1 BY case_id"
+        ") WHERE status != 'closed' ORDER BY updated_at DESC"
     )
     case_by_res: dict[str, dict] = {}
     for c in active_cases:
@@ -63,14 +65,40 @@ def list_guests():
 @router.post("/intake/text")
 def intake_text(req: GuestIntakeTextRequest):
     now = datetime.now(timezone.utc)
-    case_id = req.case_id or f"cas-{uuid.uuid4().hex[:10]}"
+    normalized_text = req.text.strip()
+
+    # Reuse an existing open case for this reservation if case_id wasn't supplied
+    existing: list[dict] = []
+    if req.case_id:
+        existing = query_dicts(
+            "SELECT * FROM cases WHERE case_id = %(cid)s ORDER BY updated_at DESC LIMIT 1",
+            {"cid": req.case_id},
+        )
+    elif req.reservation_id:
+        existing = query_dicts(
+            "SELECT * FROM ("
+            "  SELECT * FROM cases WHERE reservation_id = %(rid)s ORDER BY updated_at DESC LIMIT 1 BY case_id"
+            ") WHERE status != 'closed' ORDER BY updated_at DESC LIMIT 1",
+            {"rid": req.reservation_id},
+        )
+
+    case_id = existing[0]["case_id"] if existing else (req.case_id or f"cas-{uuid.uuid4().hex[:10]}")
     interaction_id = f"int-{uuid.uuid4().hex[:10]}"
 
-    existing = query_dicts("SELECT * FROM cases FINAL WHERE case_id = %(cid)s", {"cid": case_id})
+    # Deduplicate exact repeat message from the same guest on the same open case
+    if existing:
+        last_msgs = query_dicts(
+            "SELECT raw_or_transcript_native FROM guest_interactions "
+            "WHERE case_id = %(cid)s AND sender_role = 'guest' ORDER BY created_at DESC LIMIT 1",
+            {"cid": case_id},
+        )
+        if last_msgs and (last_msgs[0].get("raw_or_transcript_native") or "").strip().lower() == normalized_text.lower():
+            return {"case_id": case_id, "interaction_id": "", "status": existing[0]["status"], "duplicate": True}
+
     if not existing:
         insert_rows("cases", [[
             case_id, req.unit_id, req.reservation_id, [], req.guest_name, req.language,
-            "guest_app", req.text[:90], "Medium", 50.0, "intake", 0.0, "unit", 0, None, "", now, now, None
+            "guest_app", normalized_text[:90], "Medium", 50.0, "intake", 0.0, "unit", 0, None, "", now, now, None
         ]])
     else:
         c = existing[0]
@@ -86,13 +114,16 @@ def intake_text(req: GuestIntakeTextRequest):
 
     insert_rows("guest_interactions", [[
         interaction_id, case_id, req.reservation_id, "guest", req.input_mode, req.language,
-        req.text, req.text, "", "{}", [], 0, now
+        normalized_text, normalized_text, "", "{}", [], 0, now
     ]])
     insert_rows("case_events_log", [[
         f"evt-{uuid.uuid4().hex[:10]}", case_id, "guest", req.reservation_id,
-        "guest_message", "", req.text[:140], json.dumps({"interaction_id": interaction_id}), now
+        "guest_message", "", normalized_text[:140], json.dumps({"interaction_id": interaction_id}), now
     ]])
-    return {"case_id": case_id, "interaction_id": interaction_id, "status": "intake"}
+    final_status = "intake" if not existing else next_status
+    if final_status in {"intake", "analyzing_agents"}:
+        trigger_agents(case_id)
+    return {"case_id": case_id, "interaction_id": interaction_id, "status": final_status}
 
 
 @router.post("/intake/media")
@@ -132,6 +163,7 @@ async def intake_media(
         f"guest_media_{input_mode}", "", f"Uploaded {len(media_urls)} {input_mode} file(s)",
         json.dumps({"media_urls": media_urls}), now
     ]])
+    trigger_agents(cid)
     return {"case_id": cid, "interaction_id": interaction_id, "media_urls": media_urls}
 
 
@@ -147,7 +179,7 @@ def poll_guest(case_id: str, since: str | None = None):
         f"SELECT * FROM guest_interactions WHERE case_id = %(cid)s {where_since} ORDER BY created_at ASC",
         params,
     )
-    cases = query_dicts("SELECT case_id, status, updated_at FROM cases FINAL WHERE case_id = %(cid)s", {"cid": case_id})
+    cases = query_dicts("SELECT case_id, status, updated_at FROM cases WHERE case_id = %(cid)s ORDER BY updated_at DESC LIMIT 1", {"cid": case_id})
     return {
         "case": cases[0] if cases else None,
         "messages": messages,
@@ -156,7 +188,7 @@ def poll_guest(case_id: str, since: str | None = None):
 
 @router.post("/cases/{case_id}/guest-confirm")
 def guest_confirm(case_id: str, req: GuestConfirmRequest):
-    rows = query_dicts("SELECT * FROM cases FINAL WHERE case_id = %(cid)s", {"cid": case_id})
+    rows = query_dicts("SELECT * FROM cases WHERE case_id = %(cid)s ORDER BY updated_at DESC LIMIT 1", {"cid": case_id})
     if not rows:
         raise HTTPException(status_code=404, detail="Case not found")
     c = rows[0]
@@ -187,4 +219,6 @@ def guest_confirm(case_id: str, req: GuestConfirmRequest):
         f"evt-{uuid.uuid4().hex[:10]}", case_id, "guest", c["reservation_id"],
         "guest_confirmation", "", f"confirmed_fixed={req.confirmed_fixed}", json.dumps({"note": req.note}), now
     ]])
+    if target == "analyzing_agents":
+        trigger_agents(case_id)
     return {"case_id": case_id, "status": target}

@@ -17,7 +17,7 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import { AudioModule, RecordingPresets, useAudioRecorder } from 'expo-audio';
 
-const API_BASE = process.env.EXPO_PUBLIC_API_BASE_URL || 'http://localhost:8000';
+const API_BASE = (process.env.EXPO_PUBLIC_API_BASE_URL || 'https://arbio-backend-a6v3cccskq-ey.a.run.app').trim().replace(/\/$/, '');
 
 interface GuestProfile {
   reservation_id: string;
@@ -36,6 +36,7 @@ interface GuestProfile {
 export default function App() {
   const [guests, setGuests] = useState<GuestProfile[]>([]);
   const [selectedGuest, setSelectedGuest] = useState<GuestProfile | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState('');
 
@@ -46,23 +47,32 @@ export default function App() {
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
   // Load all guests + room/city info from ClickHouse via FastAPI
-  useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/api/v1/guests`);
-        if (!res.ok) return;
-        const data = await res.json();
-        const list: GuestProfile[] = data.guests || [];
-        setGuests(list);
-        if (list.length > 0) {
-          const defaultGuest = list.find((g) => g.guest_name.includes('Anna')) || list[0];
-          setSelectedGuest(defaultGuest);
-          setCaseId(defaultGuest.active_case_id);
-        }
-      } catch (e) {
-        console.warn('Failed to load guests:', e);
+  const loadGuests = async () => {
+    setLoadError(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/guests`);
+      if (!res.ok) {
+        setLoadError(`HTTP ${res.status} from ${API_BASE}`);
+        return;
       }
-    })();
+      const data = await res.json();
+      const list: GuestProfile[] = data.guests || [];
+      setGuests(list);
+      if (list.length > 0) {
+        const defaultGuest = list.find((g) => g.guest_name.includes('Anna')) || list[0];
+        setSelectedGuest(defaultGuest);
+        setCaseId(defaultGuest.active_case_id);
+      } else {
+        setLoadError('No guests found in database');
+      }
+    } catch (e: any) {
+      console.warn('Failed to load guests:', e);
+      setLoadError(`${e?.message || 'Network error'} (${API_BASE})`);
+    }
+  };
+
+  useEffect(() => {
+    loadGuests();
   }, []);
 
   // Poll messages for the active guest's case
@@ -211,18 +221,23 @@ export default function App() {
         keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}
       >
         {/* Active Simulated Guest Identity Card */}
-        <TouchableOpacity style={styles.profileBar} onPress={() => setPickerOpen(true)}>
+        <TouchableOpacity
+          style={styles.profileBar}
+          onPress={() => (selectedGuest ? setPickerOpen(true) : loadGuests())}
+        >
           <View style={{ flex: 1 }}>
             <Text style={styles.profileName}>
-              👤 {selectedGuest ? selectedGuest.guest_name : 'Loading guests...'}
+              👤 {selectedGuest ? selectedGuest.guest_name : loadError ? 'Tap to retry loading guests' : 'Loading guests...'}
             </Text>
-            {selectedGuest && (
+            {selectedGuest ? (
               <Text style={styles.profileMeta}>
-                {selectedGuest.unit_name} · {selectedGuest.city} ({selectedGuest.preferred_language.toUpperCase()})
+                {selectedGuest.unit_name} · {selectedGuest.city || selectedGuest.unit_id} ({selectedGuest.preferred_language.toUpperCase()})
               </Text>
-            )}
+            ) : loadError ? (
+              <Text style={[styles.profileMeta, { color: '#fca5a5' }]}>{loadError}</Text>
+            ) : null}
           </View>
-          <Text style={styles.switchBtn}>Switch ▾</Text>
+          <Text style={styles.switchBtn}>{selectedGuest ? 'Switch ▾' : 'Retry ↻'}</Text>
         </TouchableOpacity>
 
         <ScrollView style={styles.chat} keyboardShouldPersistTaps="handled">

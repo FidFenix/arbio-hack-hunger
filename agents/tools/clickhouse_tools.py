@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -10,18 +11,18 @@ import clickhouse_connect
 
 from agents.config import get_agent_settings
 
-_ch = None
+_local = threading.local()
 
 
 def get_client():
-    global _ch
-    if _ch is None:
+    client = getattr(_local, "ch", None)
+    if client is None:
         s = get_agent_settings()
         host = s.clickhouse_host.replace("https://", "").replace("http://", "").rstrip("/")
         is_cloud = host.endswith(".clickhouse.cloud") or s.clickhouse_host.startswith("https://")
         secure = True if is_cloud else s.clickhouse_secure
         port = 8443 if (is_cloud and s.clickhouse_port == 8123) else s.clickhouse_port
-        _ch = clickhouse_connect.get_client(
+        client = clickhouse_connect.get_client(
             host=host,
             port=port,
             username=s.clickhouse_user,
@@ -31,7 +32,8 @@ def get_client():
             connect_timeout=30,
             send_receive_timeout=60,
         )
-    return _ch
+        _local.ch = client
+    return client
 
 
 def query_dicts(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
