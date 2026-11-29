@@ -180,17 +180,25 @@ export default function App() {
   const messageLandlord = async (dispatchId: string) => {
     const text = (chatByDispatch[dispatchId] || '').trim();
     if (!text) return;
-    await fetch(`${API_BASE}/api/v1/dispatches/${dispatchId}/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sender_role: 'field_worker',
-        sender_name: selectedWorker?.name || workerId,
-        text,
-      }),
-    });
-    setChatByDispatch((prev) => ({ ...prev, [dispatchId]: '' }));
-    loadJobs(workerId);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/dispatches/${dispatchId}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sender_role: 'field_worker',
+          sender_name: selectedWorker?.name || workerId,
+          text,
+        }),
+      });
+      if (!res.ok) {
+        Alert.alert('Send failed', `Server returned HTTP ${res.status}`);
+        return;
+      }
+      setChatByDispatch((prev) => ({ ...prev, [dispatchId]: '' }));
+      loadJobs(workerId);
+    } catch (e: any) {
+      Alert.alert('Send failed', e?.message || 'Network error sending message to landlord.');
+    }
   };
 
   // Group jobs by building (property_id) so merged same-building requests render together in two boxes
