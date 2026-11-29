@@ -247,6 +247,8 @@ export default function App() {
             style={styles.input}
             value={text}
             onChangeText={setText}
+            multiline
+            numberOfLines={4}
             placeholder="Describe your issue or use Gradium voice..."
           />
           <Button title="Send" onPress={sendText} />
@@ -307,7 +309,7 @@ const styles = StyleSheet.create({
   bubble: { backgroundColor: '#fff', padding: 10, borderRadius: 8, marginBottom: 8 },
   role: { fontSize: 11, fontWeight: '700', color: '#4f46e5', marginBottom: 2 },
   row: { flexDirection: 'row', gap: 8, marginBottom: 8, alignItems: 'center' },
-  input: { flex: 1, backgroundColor: '#fff', borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 10 },
+  input: { flex: 1, minHeight: 110, textAlignVertical: 'top', backgroundColor: '#fff', borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 10 },
   modalRoot: { flex: 1, padding: 16, backgroundColor: '#f8fafc' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   modalTitle: { fontSize: 18, fontWeight: '700' },

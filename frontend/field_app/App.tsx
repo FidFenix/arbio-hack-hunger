@@ -106,7 +106,14 @@ export default function App() {
                   color={recordingFor === j.dispatch_id ? '#dc2626' : undefined}
                   onPress={() => toggleVoiceToLandlord(j.dispatch_id)}
                 />
-                <TextInput style={styles.chatInput} value={chatText} onChangeText={setChatText} placeholder="Chat with Landlord (updates/blockers)..." />
+                <TextInput
+                  style={styles.chatInput}
+                  value={chatText}
+                  onChangeText={setChatText}
+                  multiline
+                  numberOfLines={4}
+                  placeholder="Chat with Landlord (updates/blockers)..."
+                />
                 <Button title="Send" onPress={() => messageLandlord(j.dispatch_id)} />
               </View>
             </View>
@@ -127,5 +134,5 @@ const styles = StyleSheet.create({
   title: { fontWeight: '700', marginBottom: 4 },
   due: { color: '#4f46e5', fontWeight: '600', marginVertical: 4 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8, alignItems: 'center' },
-  chatInput: { flex: 1, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 6 },
+  chatInput: { flex: 1, minHeight: 100, textAlignVertical: 'top', borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 8 },
 });
