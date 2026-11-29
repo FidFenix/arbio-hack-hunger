@@ -102,3 +102,13 @@ This document defines the **Functional Requirements (FR)** and **Non-Functional 
 ### NFR-6 · Usability & Localization
 * **NFR-6.1 Multilingual Support:** Guest intake and outbound resolution messages shall support at least `en`, `de`, `fr`, `it`, and `es`, while resource matching shall account for worker languages (`de`, `en`, `pl`, `hr`, `it`, `fr`, `es`, `tr`).
 * **NFR-6.2 Mobile-Friendly Field UX:** The React Native **Field Worker Mobile App** (`frontend/field_app/`) shall operate smoothly over variable apartment/basement connectivity with minimal payload sizes.
+
+
+---
+
+## 4. Implemented Hackathon Extensions (Verified)
+
+- **FR-6 · Same-Building Dispatch Merge:** Automatically evaluate `property_id`, scheduled visit date `>` new request creation date, and expertise match; merge requests onto the assigned field worker and display them in a two-box **Same Building** layout in `frontend/field_app/`.
+- **FR-7 · Proactive SLA Chaser & Recurring Unit Faults:** Auto-escalate `blocked`/`parts_ordered` dispatches, expose 1-click **`🔔 Ping Worker`** & **`🔄 Escalate & Backup`** in Landlord Tab 2, and flag units with `≥ 2` historical/open issues (`⚠️ Recurring`).
+- **FR-8 · Operations KPI Bar, Live/Frozen Timer, `awaiting_guest_input` & Clean Closure:** Show live KPIs at the top of the Landlord Dashboard, compute live elapsed time purely in the frontend (freezing on solved tickets), support `awaiting_guest_input`, provide **`✓ Close as Solved`** across Tabs 1–3, show Guest one-tap **`✅ Yes, it's fixed! / ❌ Still not fixed`** confirmation, and hide closed issues from Guest, Field Worker, and Landlord Tabs 1–3 (archiving them in Tab 4).
+- **FR-9 · Mobile UX & Switchers:** Provide searchable **Guest Simulator Switcher** (`guest_app`) and **Field Worker Switcher** (`field_app`, `GET /api/v1/field/workers`) with matching dark slate/indigo styling, full-screen scrollable layouts, seamless iOS keyboard handling, `XMLHttpRequest` multipart uploads to `gs://bucket_leito`, and iOS `setAudioModeAsync` + `ffmpeg` WAV transcoding for Gradium Voice.

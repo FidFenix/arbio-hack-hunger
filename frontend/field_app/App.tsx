@@ -276,6 +276,8 @@ export default function App() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}
       >
+        <Text style={styles.appTitle}>Field Worker</Text>
+
         {/* Active Field Worker Switcher Banner */}
         <TouchableOpacity
           style={styles.profileBar}
@@ -392,6 +394,7 @@ const styles = StyleSheet.create({
     paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0,
   },
   flex: { flex: 1, width: '100%', paddingHorizontal: 14, paddingTop: 10 },
+  appTitle: { fontSize: 22, fontWeight: '800', color: '#0f172a', marginBottom: 8 },
   profileBar: {
     flexDirection: 'row',
     alignItems: 'center',

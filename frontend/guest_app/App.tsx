@@ -296,6 +296,8 @@ export default function App() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}
       >
+        <Text style={styles.appTitle}>Guest</Text>
+
         {/* Active Simulated Guest Identity Card */}
         <TouchableOpacity
           style={styles.profileBar}
@@ -424,6 +426,7 @@ export default function App() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#f8fafc' },
   flex: { flex: 1, padding: 16 },
+  appTitle: { fontSize: 22, fontWeight: '800', color: '#0f172a', marginBottom: 8 },
   profileBar: {
     flexDirection: 'row',
     alignItems: 'center',

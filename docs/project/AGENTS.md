@@ -185,3 +185,16 @@ To keep full continuity across multi-turn Guest ↔ Landlord conversations, iter
 | **Long-Term Guest Memory** | `guest` (`guest_email` / `guest_id`) | `preferredLanguage`, communication style, past stays, and any open/unkept compensation promises (e.g., `Owen Garrity`). | Ensures `IntakeTruthCheckAgent` and `ProposalRankerAgent` personalize tone and flag repeat-guest sensitivities. |
 
 * **Writeback Triggers:** `memory_store.py` updates `agent_memory` (`ReplacingMergeTree(updated_at)`) automatically on: (1) every new `guest_interactions` message, (2) every Landlord **Re-Analyze** submission, (3) every Landlord **option selection / people override**, (4) every Field Worker **blocker or resolution**, and (5) final case **closure**.
+
+
+---
+
+## 6. Implemented Production Upgrades (`gemini-3.8-flash`, Event-Driven Trigger, GCS Vision & Same-Building Merge)
+
+1. **Event-Driven Execution (`POST /trigger`, Zero Idle Polling):** `agents/main.py` runs an asyncio HTTP server (`/health` + `POST /trigger`) woken strictly by `backend/services/agent_trigger.py` when a conversation state changes (`intake`, `analyzing_agents`, `reanalyze`, guest escalation, or SLA Chaser escalation). Duplicate queries are skipped via `_processed_fingerprints`.
+2. **Live Gemini `3.8-flash` Structured Reasoning:** `agents/tools/gemini_client.py` powers `IntakeTruthCheckAgent`, `ResourceReasoningAssignAgent`, and `ProposalRankerAgent` with `response_mime_type="application/json"`, while keeping deterministic safety guardrails and offline unit-test fallbacks (`PYTEST_CURRENT_TEST`).
+3. **Multimodal GCS Media Analysis (`gs://bucket_leito`):** `agents/media/multimodal.py` downloads guest photos, videos, and audio from `gs://bucket_leito/intake/...` into `types.Part.from_bytes(...)` and extracts `visual_findings` surfaced in a highlighted **📷 Image / Media Analysis** callout inside **"How the Agents Thought"**.
+4. **Smart Clarification Loop (`awaiting_guest_input`):** When a non-emergency guest report lacks diagnostic details (e.g., *"Hi, I have a problem with the heater"*), `IntakeTruthCheckAgent` automatically sends a tailored clarifying question in the guest's language and tags the ticket `awaiting_guest_input` (ranking `request_info` #1).
+5. **Same-Building Automatic Dispatch Merging:** `find_same_building_merge_candidate()` in `agents/tools/clickhouse_tools.py` checks if an already-assigned field worker is scheduled to visit the **same building (`property_id`)** **after (`>`)** the new guest request's timestamp with matching expertise — if so, `OrchestratorAgent` merges both requests onto that worker's visit automatically.
+6. **Recurring Unit Fault Detection:** `ContextPolicyAgent` aggregates `cleaning_repair` signals and unit memory to flag repeat-fault apartments (`is_recurring_unit`) for root-cause proposals.
+7. **Deterministic Border-Case Watcher:** `agents/crew/border_watcher.py` uses deterministic `case_id`s (`cas-batt-<signal_id>`, `cas-mail-<signal_id>`), checks existence before insert, and marks `external_signals.processed = 1` so proactive alerts never duplicate.

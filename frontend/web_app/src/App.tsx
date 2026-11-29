@@ -245,7 +245,7 @@ export default function App() {
                       ? `Solved in ${formatElapsedDuration(current.created_at, current.closed_at || current.updated_at, nowMs)}`
                       : `Elapsed: ${formatElapsedDuration(current.created_at, null, nowMs)}`}
                   </div>
-                  {current.status !== 'closed' && (
+                  {(tab === 'live' || tab === 'active') && current.status !== 'closed' && (
                     <button
                       type="button"
                       onClick={async () => {
@@ -271,6 +271,7 @@ export default function App() {
                 unitId={current.unit_id}
                 reservationId={current.reservation_id}
                 language={current.preferred_language}
+                readOnly={current.status === 'closed' || tab === 'history'}
               />
 
               {currentTraces[0] && (() => {
@@ -300,6 +301,7 @@ export default function App() {
                     onApprove={async (sid) => {
                       await selectOption(current.case_id, sid, true);
                       refetch();
+                      refetchField();
                     }}
                   />
                   <LandlordReanalyzeBox caseId={current.case_id} onTriggered={() => refetch()} />

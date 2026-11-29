@@ -214,14 +214,14 @@ FastAPI acts as the single write-validation gateway between the UIs and ClickHou
 
 ---
 
-### 4.3 GCP Agents Directory (`agents/` — **Google Cloud Run**)
+### 4.3 GCP Agents Directory (`agents/` — **Google Cloud Run · Event-Driven**)
 
 Keeping `agents/` completely decoupled from `frontend/` and `backend/` allows independent scaling and deployment on GCP:
-* **Deployment Target:** **Google Cloud Run (Always-on Worker Service with `min-instances=1`, `--no-cpu-throttling`)** so background loops stay warm for sub-2-second reaction times without cold starts, or triggered via Cloud Pub/Sub + Cloud Scheduler in production.
-* **Internal Loops:**
-  1. **Intake & Re-evaluation Worker (`2s` poll, `SIMULATED_NOW`-aware):** Claims `cases` in status `intake` or `analyzing_agents`, runs `IntakeTruthCheckAgent` → `AutonomyConfidenceJudgeAgent` (`accuracy_score > 95%` AND `requires_field_worker == false` gate), fans out `ContextPolicyAgent` + `ResourceReasoningAssignAgent` in parallel when escalated, and runs `ProposalRankerAgent` (single structured `response_schema` call) to write `case_solutions` (`rank 1..3` with `score_breakdown` and `assigned_people[]` including `expertise` & `due_at`) and `agent_reasoning_traces` into ClickHouse.
-  2. **Proactive Border-Case Watcher (`15s` pure SQL/Python poll):** Scans `units_snapshot` (`smart_locks`), `reservations_snapshot`, `external_signals`, and `guest_interactions` relative to `SIMULATED_NOW`—zero LLM cost until a border signal fires, at which point it hands off to `OrchestratorAgent`.
-* **Truth-Checking Guardrail:** Before the Intake Agent responds autonomously via voice/text, `truth_checker.py` joins `knowledge` against `units.equipmentAndAmenities`, `cleaning_and_repairs`, and `emails` so outdated KB entries cannot cause bad replies.
+* **Deployment Target:** **Google Cloud Run (Event-Driven HTTP Service — scales to zero when idle)** receiving `POST /trigger` (`{"case_id": "..."}`) from `arbio-backend` (`backend/services/agent_trigger.py`) **only when a conversation state actually changes** (new non-duplicate guest text/media, guest follow-up/escalation, Landlord Re-Analyze, or SLA Chaser escalation).
+* **Zero Idle Polling:** No continuous 2s/15s polling loops run in production. `arbio-agents` performs a single one-time startup check for any pending `intake` cases or unprocessed `external_signals`, then sleeps completely idle (`0` SQL queries/sec, `0` LLM calls) until woken by `POST /trigger`.
+* **Live Multimodal LLM Reasoning (`gemini-3.8-flash`):** `agents/tools/gemini_client.py` calls **Gemini `3.8-flash`** in structured JSON mode across `IntakeTruthCheckAgent`, `ResourceReasoningAssignAgent`, and `ProposalRankerAgent`, with deterministic safety guardrails and fallback. Attached images, videos, and audio are downloaded from **`gs://bucket_leito`** via `agents/media/multimodal.py` (`types.Part.from_bytes`) and analyzed natively to produce `visual_findings` shown inside **"How the Agents Thought"**.
+* **Thread-Safe ClickHouse Clients:** Both `backend/db/client.py` and `agents/tools/clickhouse_tools.py` use `threading.local()` ClickHouse sessions so parallel agents (`ContextPolicyAgent` + `ResourceReasoningAssignAgent`) never collide on a shared session.
+* **Truth-Checking & Duplicate Guardrails:** `truth_checker.py` validates KB facts against live unit/email state, while `_processed_fingerprints` in `agents/main.py` prevents redundant agent runs on identical repeat queries.
 
 ---
 
@@ -236,12 +236,12 @@ ClickHouse is primarily an append-only columnar engine, so the schema uses **app
 | `reservations_snapshot` | `ReplacingMergeTree(updated_at)` | `(unit_id, arrival_date, reservation_id)` | Reservations, payment & lifecycle states, double-booking detection |
 | `knowledge_base` | `ReplacingMergeTree(updated_at)` | `(unit_id, knowledge_id)` | Seeded from `knowledge.json`; truth-checked and flagged stale on asset/code changes |
 | `external_signals` | `ReplacingMergeTree(updated_at)` | `(signal_type, received_at, signal_id)` | Unlinked ops emails, smart-lock battery events, `cleaning_and_repairs` records, situation replay events |
-| `cases` | `ReplacingMergeTree(updated_at)` | `(status, urgency_score, updated_at, case_id)` | Core ticket state machine, `impacted_reservation_ids[]` (for multi-reservation ripple effects like bed-bug blocks), `accuracy_score`, root cause, owner consent, selected option |
-| `guest_interactions` | `MergeTree` | `(case_id, created_at, interaction_id)` | Immutable two-way log (`sender_role`: `guest`/`ai_agent`/`landlord`) of Gradium voice transcripts, video/picture `media_urls[]` (GCS), `visual_findings` & text messages |
+| `cases` | `ReplacingMergeTree(updated_at)` | `(case_id)` | Core ticket state machine (incl. `awaiting_guest_input`), `impacted_reservation_ids[]`, `accuracy_score`, root cause, owner consent, selected option. Queried via `ORDER BY updated_at DESC LIMIT 1 BY case_id`. |
+| `guest_interactions` | `MergeTree` | `(case_id, created_at, interaction_id)` | Immutable two-way log (`sender_role`: `guest`/`ai_agent`/`landlord`) of Gradium voice transcripts, video/picture/audio `media_urls[]` (`gs://bucket_leito/intake/...`), `visual_findings` & text messages |
 | `case_solutions` | `ReplacingMergeTree(updated_at)` | `(case_id, rank, solution_id)` | Top 3 ranked options per case + `trace_id`, `score_breakdown`, `assigned_people[]` (`person_id`, `name`, `expertise`, `due_at`), rationale, landlord selection & decision note |
-| `agent_reasoning_traces` | `MergeTree` | `(case_id, created_at, trace_id)` | Immutable "how the agents thought" summary, per-agent steps, cited evidence IDs & ruled-out options |
-| `agent_memory` | `ReplacingMergeTree(updated_at)` | `(memory_scope, entity_id, memory_key)` | Persistent short-term (`case`) & long-term (`landlord`/`unit`/`guest`) agent memory tracking guest messages, landlord Re-Analyze notes, chosen/rejected options & preferences |
-| `field_dispatches` | `ReplacingMergeTree(updated_at)` | `(assigned_team, status, updated_at, dispatch_id)` | Building/apartment team assignments, responsible people, and resolution records |
+| `agent_reasoning_traces` | `MergeTree` | `(case_id, created_at, trace_id)` | Immutable "how the agents thought" summary, per-agent steps (incl. `visual_findings`), cited evidence IDs & ruled-out options |
+| `agent_memory` | `ReplacingMergeTree(updated_at)` | `(memory_scope, entity_id, memory_key)` | Persistent short-term (`case`) & long-term (`landlord`/`unit`/`guest`) agent memory tracking guest messages, landlord Re-Analyze notes, SLA chaser notes & preferences |
+| `field_dispatches` | `ReplacingMergeTree(updated_at)` | `(dispatch_id)` | Building/apartment team assignments, same-building merged visits, responsible people, and resolution records. Queried via `ORDER BY updated_at DESC LIMIT 1 BY dispatch_id`. |
 | `dispatch_messages` | `MergeTree` | `(dispatch_id, created_at, message_id)` | Immutable private two-way chat between Field Worker and Landlord (`sender_role`: `field_worker`/`landlord`, `text`, `media_urls[]`) — never exposed to the guest |
 | `case_events_log` | `MergeTree` | `(case_id, event_ts)` | Full immutable audit trail (`actor_type`, `actor_id`, `action`, `trace_id`, `payload`) powering delta polling & decision traceability |
 
@@ -382,5 +382,12 @@ Because ClickHouse is optimized for fast columnar scans rather than WebSocket pu
 
 ### ADR-006 · Hybrid Grounded Reasoning for People Auto-Assignment
 * **Context:** Assigning cleaners, technicians, and property managers must never hallucinate staff names or schedules, yet pure SQL cannot easily weigh nuanced guest/owner constraints (e.g., owner-entry rules, active job congestion, or specialist fault diagnosis).
-* **Decision:** Use a two-step **Resource Reasoning Agent**: (1) a `< 10 ms` ClickHouse scoring query on `people_snapshot` + `field_dispatches` to ground available candidates, followed by (2) an LLM reasoning step to select the best match and explain *why* in `agent_reasoning_traces`.
+* **Decision:** Use a two-step **Resource Reasoning Agent**: (1) a `< 10 ms` ClickHouse scoring query on `people_snapshot` + `field_dispatches` (plus same-building active dispatch merge checks) to ground available candidates, followed by (2) a **Gemini `3.8-flash`** reasoning step to select the best match and explain *why* in `agent_reasoning_traces`.
 * **Rationale:** Combines zero-hallucination ClickHouse grounding with contextual reasoning, while keeping a manual override dropdown on Landlord Tab 1.
+
+### ADR-007 · Event-Driven Agent Trigger (`POST /trigger`) & GCS Media Proxy (`gs://bucket_leito`)
+* **Context:** Continuous 2s/15s polling loops wasted Cloud Run CPU/ClickHouse queries when idle, and browser/API clients could not directly render `gs://` URLs or pass `gs://` URIs to `GEMINI_API_KEY` without Vertex AI.
+* **Decision:**
+  1. Replace continuous agent polling with an **event-driven `POST /trigger`** endpoint on `arbio-agents`, invoked fire-and-forget by `arbio-backend` (`backend/services/agent_trigger.py`) strictly when a conversation state changes (`intake`, `analyzing_agents`, `reanalyze`, `guest-confirm` escalation, or SLA Chaser escalation).
+  2. Store all guest photos, videos, and audio in **GCS (`gs://bucket_leito/intake/...`)**; stream them to the Landlord Dashboard via `GET /api/v1/media?uri=gs://...`; and download bytes via `google-cloud-storage` into `types.Part.from_bytes(...)` for **Gemini `3.8-flash`** multimodal analysis.
+* **Rationale:** Zero idle LLM/DB cost, Cloud Run scale-to-zero compatibility, seamless browser playback of `<img>`/`<video>`/`<audio>`, and universal compatibility with both `GEMINI_API_KEY` and Vertex AI.

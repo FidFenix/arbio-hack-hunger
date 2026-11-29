@@ -251,7 +251,7 @@ def generate_and_rank_proposals(
             if not isinstance(raw_c, dict) or not raw_c.get("title"):
                 continue
             atype = str(raw_c.get("action_type") or "dispatch")
-            use_people = bool(raw_c.get("use_assigned_people", atype != "request_info"))
+            use_people = atype != "request_info"
             cost = float(raw_c.get("estimated_cost_eur") or 0.0)
             candidates.append({
                 "action_type": atype,

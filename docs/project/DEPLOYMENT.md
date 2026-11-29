@@ -70,37 +70,30 @@ cd frontend/field_app && npm install && npx expo start --port 8082
 
 ## 2. Low-Effort GCP Cloud Run Deployment
 
-### 2.1 One-Command Agent Deployment (`agents/`)
-Because `agents/` uses **`google-adk`** + **`google-genai`**, it can be deployed directly to Cloud Run with either the ADK CLI or `gcloud`:
+### 2.1 One-Command Local-Build Deploy (`scripts/deploy_gcp.sh`)
+Hackathon GCP lab accounts often restrict Cloud Build (`gcloud builds submit` → `PERMISSION_DENIED`). [scripts/deploy_gcp.sh](file:///Volumes/hack/projects/arbio-hack-hunger/scripts/deploy_gcp.sh) bypasses Cloud Build by building `linux/amd64` Docker images locally, pushing to Artifact Registry (`europe-west3-docker.pkg.dev/<PROJECT_ID>/arbio/`), and deploying all 3 Cloud Run services in sequence:
 
 ```bash
-# Option A: Google ADK native Cloud Run deploy
-adk deploy cloud_run \
-  --project=arbio-hack-hunger \
-  --region=europe-west3 \
-  --service_name=arbio-agents \
-  agents/
-
-# Option B: Direct gcloud source deploy (always-on worker for 2s polling)
-gcloud run deploy arbio-agents \
-  --source agents/ \
-  --region europe-west3 \
-  --min-instances 1 \
-  --no-cpu-throttling \
-  --service-account arbio-agents-sa@arbio-hack-hunger.iam.gserviceaccount.com \
-  --set-env-vars GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_LOCATION=europe-west3
+export PROJECT_ID="berlinhack26ber-4267"
+export REGION="europe-west3"
+bash scripts/deploy_gcp.sh
 ```
 
-* **IAM / Secret Handling:** Attach a least-privilege Service Account with `roles/aiplatform.user` and `roles/logging.logWriter` (Vertex AI authenticates via Application Default Credentials—no static LLM API keys needed). Store `CLICKHOUSE_PASSWORD`, `GRADIUM_API_KEY`, and `TAVILY_API_KEY` in **GCP Secret Manager** and inject via `--set-secrets`.
+What `scripts/deploy_gcp.sh` configures automatically:
+1. **Clean `.env` → Cloud Run YAML conversion:** Strips inline `# ...` comments and excludes local-only keys (`PORT`, `VITE_API_BASE_URL`, `EXPO_PUBLIC_API_BASE_URL`, `GOOGLE_APPLICATION_CREDENTIALS`).
+2. **`arbio-backend` (port `8000`):** FastAPI gateway with `ffmpeg` (for transcoding mobile `.m4a` / browser `.webm` → 24kHz mono WAV for **Gradium STT** with `json_config: {"language": lang}`), ClickHouse Cloud (`:8443`, `secure=True`, `database=default`), and **`GCS_MEDIA_BUCKET=bucket_leito`** media upload + `/api/v1/media` browser proxy.
+3. **`arbio-agents` (event-driven HTTP service):** Runs **Gemini `3.8-flash`** (`GEMINI_MODEL=gemini-3.8-flash`) with `google-cloud-storage` for `gs://bucket_leito` multimodal analysis. Automatically injects **`AGENTS_SERVICE_URL`** into `arbio-backend` so agents wake **only** on `POST /trigger` conversation state changes.
+4. **`arbio-web-app` (port `8080`):** React + Vite Landlord Dashboard built with `--build-arg VITE_API_BASE_URL=$BACKEND_URL`.
 
-### 2.2 Backend & Frontend Cloud Run Services
-```bash
-# FastAPI write-validation & delta-poll gateway
-gcloud run deploy arbio-backend --source backend/ --region europe-west3 --allow-unauthenticated
-
-# Supervisor / Landlord React Web Dashboard; Guest & Field Worker Mobile Apps deploy via Expo EAS / Expo Go
-gcloud run deploy arbio-web-app --source frontend/web_app/ --region europe-west3 --allow-unauthenticated
+### 2.2 Mobile Apps (Local Expo Go)
+Point both React Native Expo SDK 58 apps (`frontend/guest_app/.env` and `frontend/field_app/.env`) to the live Cloud Run backend:
+```env
+EXPO_PUBLIC_API_BASE_URL=https://arbio-backend-a6v3cccskq-ey.a.run.app
 ```
+Start with `unset EXPO_PUBLIC_API_BASE_URL && npx expo start -c` to ensure Metro picks up the latest `.env`.
+
+### 2.3 GitHub Actions CI + Aikido Security (`.github/workflows/ci-aikido.yml`)
+- Runs `pytest`, `db/seed_from_data.py --dry-run`, `frontend/web_app` Vite build, and **`AikidoSec/github-actions-workflow@v1.0.13`** (`minimum-severity: 'CRITICAL'`), binding `secrets.AIKIDO_API_CLIENT_KEY` via job-level `env:`.
 
 ---
 

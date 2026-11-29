@@ -9,9 +9,10 @@ interface GuestChatProps {
   unitId: string;
   reservationId: string;
   language: string;
+  readOnly?: boolean;
 }
 
-export function GuestChatPanel({ caseId, guestName, unitId, reservationId, language }: GuestChatProps) {
+export function GuestChatPanel({ caseId, guestName, unitId, reservationId, language, readOnly = false }: GuestChatProps) {
   const [reply, setReply] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
   const { data, refetch } = useQuery({
@@ -95,16 +96,22 @@ export function GuestChatPanel({ caseId, guestName, unitId, reservationId, langu
             );
           })}
         </div>
-        <form onSubmit={handleSend} className="flex gap-2">
-          <GradiumMicButton language={language} onTranscript={(t) => setReply((prev) => (prev ? `${prev} ${t}` : t))} />
-          <input
-            value={reply}
-            onChange={(e) => setReply(e.target.value)}
-            placeholder={`Reply directly to ${guestName || 'guest'} (text or Gradium voice)...`}
-            className="flex-1 rounded-lg border px-3 py-2 text-sm"
-          />
-          <button className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium">Send</button>
-        </form>
+        {readOnly ? (
+          <div className="text-xs text-slate-400 italic border-t pt-2 text-center">
+            Archived conversation · Read-only audit log
+          </div>
+        ) : (
+          <form onSubmit={handleSend} className="flex gap-2">
+            <GradiumMicButton language={language} onTranscript={(t) => setReply((prev) => (prev ? `${prev} ${t}` : t))} />
+            <input
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+              placeholder={`Reply directly to ${guestName || 'guest'} (text or Gradium voice)...`}
+              className="flex-1 rounded-lg border px-3 py-2 text-sm"
+            />
+            <button className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium">Send</button>
+          </form>
+        )}
       </div>
     </div>
   );

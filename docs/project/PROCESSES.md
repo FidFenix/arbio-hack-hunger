@@ -338,3 +338,20 @@ Beyond reacting to guest voice calls and text messages, background watchers cont
 | **Cross-Stay Chronic Unit Pattern (`S11`, `S03`, `S01`)** | Keyword/semantic match to prior stay complaint on same unit (e.g., *"itchy sheets"* → *"bed bugs"*, prior `F.28` boiler, prior mould) | Boost severity score automatically, attach past maintenance notes/invoices to the landlord's Top-3 decision brief |
 | **Unkept Compensation Promise (`S12`)** | Past guest (`Owen Garrity`) mentions unfulfilled promise + Airbnb review window expires tonight | Escalate straight to `Guest Experience` with pre-calculated refund options (e.g., 25% / 40% / voucher) before 21:30 review deadline |
 | **Tight Turnover Collision (`S05`, `S06`)** | Delayed checkout / late cleaner start (`12:00` instead of `11:00`) + early check-in request with toddler & dog (`Emma Berger`) | Alert `Sauber & Co` + `Guest Comm` to coordinate café luggage drop, alternative unit check, or priority clean |
+
+
+---
+
+## 6. Implemented Operational Enhancements
+
+1. **`awaiting_guest_input` State:** Added alongside `awaiting_landlord_decision`. Automatically set when the AI asks a clarifying diagnostic question, when the Landlord approves a `request_info` proposal, or when the Landlord sends a direct chat message to the guest (`POST /api/v1/cases/{id}/messages`). Automatically returns to `analyzing_agents` when the guest replies.
+2. **Same-Building Merged Field Visits:** When a new guest request in the same building matches an already-assigned field worker's expertise and arrives before the worker's scheduled visit date, the agent merges both requests onto that worker. The **Field Worker App** renders a highlighted **🏢 MERGED VISIT · SAME BUILDING** card with **two separate request boxes** inside, and **Landlord Tab 2** displays a `🏢 Merged Same-Building Visit` badge.
+3. **Proactive SLA Chaser ("Chase the Fix"):**
+   - When a Field Worker marks a job `blocked` or `parts_ordered`, the backend automatically posts an SLA Chaser note, reassures the guest, and wakes `arbio-agents` for backup proposals.
+   - Landlord Tab 2 highlights stalled (`assigned` > 15 min) or blocked jobs with **`🔔 Ping Worker`** and **`🔄 Escalate & Backup`** (`POST /api/v1/dispatches/{id}/chase`).
+4. **Live Operations KPI Bar & Frontend-Only Request Timer:** Landlord Dashboard displays a 4-card KPI strip (`🤖 AI Auto-Resolved (>95%)`, `⚡ Avg Resolution Time`, `🏢 Merged Visits Saved`, `🚨 Open High / Urgent`) plus a pure-frontend 1-second elapsed timer that freezes into green **`Solved in <duration>`** once solved.
+5. **Recurring Unit Fault Alerts (`⚠️ Recurring (Nx)`):** Units with `≥ 2` cases/repair history are badged on both the ticket list and case header.
+6. **One-Tap Guest Confirmation & Clean Closure Everywhere:**
+   - Guest App displays a **`✅ Yes, it's fixed! / ❌ Still not fixed`** banner on `awaiting_guest_confirmation` and `ai_self_service_attempt`.
+   - Landlord Dashboard provides **`✓ Close as Solved`** (`POST /api/v1/cases/{id}/close`) across Tabs 1–3.
+   - Closed issues disappear from the Guest App, Field Worker App, and Landlord Tabs 1–3, remaining archived exclusively in **Tab 4 (`History & Audit`)**.
