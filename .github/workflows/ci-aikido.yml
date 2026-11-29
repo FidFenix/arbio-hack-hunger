@@ -36,7 +36,6 @@ jobs:
   aikido-security-gate:
     needs: test-and-build
     runs-on: ubuntu-latest
-    if: ${{ secrets.AIKIDO_API_CLIENT_KEY != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -44,6 +43,7 @@ jobs:
           fetch-depth: 0
 
       - name: Run Aikido CI Security Scan
+        if: ${{ secrets.AIKIDO_API_CLIENT_KEY != '' }}
         uses: AikidoSec/github-actions@v1
         with:
           api-key: ${{ secrets.AIKIDO_API_CLIENT_KEY }}
