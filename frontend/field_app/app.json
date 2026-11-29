@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "name": "Arbio Field Worker",
+    "slug": "arbio-field-app",
+    "version": "0.1.0",
+    "newArchEnabled": true,
+    "plugins": [
+      "expo-image-picker",
+      "expo-audio"
+    ]
+  }
+}

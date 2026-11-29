@@ -13,12 +13,13 @@ This document describes how to run the Arbio POC locally, deploy the `agents/`, 
 
 ### 1.1 Environment Variables (`.env`)
 ```bash
-# ClickHouse
-CLICKHOUSE_HOST=localhost
-CLICKHOUSE_PORT=8123
+# ClickHouse Cloud (HTTPS port 8443, secure=true)
+CLICKHOUSE_HOST=<your-instance>.clickhouse.cloud
+CLICKHOUSE_PORT=8443
 CLICKHOUSE_USER=default
-CLICKHOUSE_PASSWORD=
-CLICKHOUSE_DATABASE=arbio
+CLICKHOUSE_PASSWORD=<your-password>
+CLICKHOUSE_DATABASE=default
+CLICKHOUSE_SECURE=true
 
 # LLM & GCP (Vertex AI via ADC or API key locally)
 GOOGLE_CLOUD_PROJECT=arbio-hack-hunger
@@ -41,22 +42,25 @@ AGENT_POLL_INTERVAL_SEC=2
 BORDER_WATCHER_INTERVAL_SEC=15
 ```
 
-### 1.2 Start Stack & Seed ClickHouse
+### 1.2 Start Stack & Seed ClickHouse Cloud
 ```bash
-# 1. Start ClickHouse, FastAPI backend, and React Web App
+# 1. Runs one-shot `seeder` against ClickHouse Cloud, then starts backend, agents & web_app
 docker compose up -d --build
 
-# 2. Initialize ClickHouse schema and seed data/*.json snapshot
+# (Or run the seeder standalone in conda)
+conda activate saturday
 python db/seed_from_data.py
 
-# 3. Start the React Native (Expo) Guest & Field Worker Mobile Apps (scan QR in Expo Go)
+# 2. Start the React Native (Expo) Guest & Field Worker Mobile Apps (scan QR in Expo Go)
 cd frontend/guest_app && npm install && npx expo start
 cd frontend/field_app && npm install && npx expo start --port 8082
 ```
 
+> **Note on Seeded vs. Runtime Tables:** `db/seed_from_data.py` creates all 13 tables in `CLICKHOUSE_DATABASE` on ClickHouse Cloud and populates the 5 snapshot/signal tables (`people_snapshot`, `units_snapshot`, `reservations_snapshot`, `knowledge_base`, `external_signals`). Runtime tables (`cases`, `guest_interactions`, `case_solutions`, `agent_reasoning_traces`, `agent_memory`, `field_dispatches`, `dispatch_messages`, `case_events_log`) start empty and populate automatically as `BorderCaseWatcherAgent` scans signals or guests submit issues.
+
 | Service | Local URL | Framework |
 |---|---|---|
-| **ClickHouse HTTP** | `http://localhost:8123` | ClickHouse |
+| **ClickHouse Cloud** | `https://<your-instance>.clickhouse.cloud:8443` | ClickHouse Cloud (managed) |
 | **FastAPI Backend, Gradium Voice & Media Gateway** | `http://localhost:8000/docs` | FastAPI + Uvicorn + Gradium + GCS |
 | **Guest Mobile App (Gradium Voice/Video/Photo/Text)** | `exp://localhost:8081` *(Expo Go)* | React Native + Expo (`expo-camera`, `expo-image-picker`, `expo-av`) |
 | **Field Worker Mobile App (Jobs + Gradium Voice/Chat)** | `exp://localhost:8082` *(Expo Go)* | React Native + Expo (`expo-av`, `expo-image-picker`) |

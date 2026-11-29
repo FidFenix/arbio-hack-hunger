@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Deploy Arbio (backend, agents, web_app) to GCP Cloud Run
+# Usage:
+#   export PROJECT_ID="your-gcp-project-id"
+#   export REGION="europe-west3"
+#   bash scripts/deploy_gcp.sh
+set -euo pipefail
+
+PROJECT_ID="${PROJECT_ID:?Set PROJECT_ID first (e.g. export PROJECT_ID=my-gcp-project)}"
+REGION="${REGION:-europe-west3}"
+REPO="arbio"
+
+echo "==> Configuring GCP project: $PROJECT_ID ($REGION)"
+gcloud config set project "$PROJECT_ID"
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
+
+# Create Artifact Registry repo if missing
+gcloud artifacts repositories describe "$REPO" --location="$REGION" >/dev/null 2>&1 || \
+  gcloud artifacts repositories create "$REPO" --repository-format=docker --location="$REGION"
+
+IMAGE_BASE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}"
+
+# Convert local .env into a temporary YAML env file for Cloud Run (ignoring comments/empty lines)
+ENV_YAML="/tmp/arbio-cloudrun-env.yaml"
+python3 - <<'PYEOF'
+from pathlib import Path
+lines = []
+for raw in Path(".env").read_text().splitlines():
+    s = raw.strip()
+    if not s or s.startswith("#") or "=" not in s:
+        continue
+    k, v = s.split("=", 1)
+    k, v = k.strip(), v.strip().strip('"').strip("'")
+    if k in {"PORT", "VITE_API_BASE_URL", "EXPO_PUBLIC_API_BASE_URL", "GOOGLE_APPLICATION_CREDENTIALS"}:
+        continue
+    lines.append(f'{k}: "{v}"')
+Path("/tmp/arbio-cloudrun-env.yaml").write_text("\n".join(lines) + "\n")
+PYEOF
+
+echo "==> 1/3 Building & deploying arbio-backend..."
+gcloud builds submit --tag "${IMAGE_BASE}/backend:latest" --file backend/Dockerfile .
+gcloud run deploy arbio-backend \
+  --image "${IMAGE_BASE}/backend:latest" \
+  --region "$REGION" \
+  --allow-unauthenticated \
+  --port 8000 \
+  --env-vars-file "$ENV_YAML"
+
+BACKEND_URL=$(gcloud run services describe arbio-backend --region "$REGION" --format='value(status.url)')
+echo "    Backend live at: $BACKEND_URL"
+
+echo "==> 2/3 Building & deploying arbio-agents (always-on worker)..."
+gcloud builds submit --tag "${IMAGE_BASE}/agents:latest" agents/
+gcloud run deploy arbio-agents \
+  --image "${IMAGE_BASE}/agents:latest" \
+  --region "$REGION" \
+  --min-instances 1 \
+  --no-cpu-throttling \
+  --no-allow-unauthenticated \
+  --env-vars-file "$ENV_YAML"
+
+echo "==> 3/3 Building & deploying arbio-web-app (Landlord 4-Tab Dashboard)..."
+gcloud builds submit frontend/web_app/ \
+  --config /dev/stdin <<EOF
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args: ['build', '--build-arg', 'VITE_API_BASE_URL=${BACKEND_URL}', '-t', '${IMAGE_BASE}/web-app:latest', '.']
+images:
+  - '${IMAGE_BASE}/web-app:latest'
+EOF
+
+gcloud run deploy arbio-web-app \
+  --image "${IMAGE_BASE}/web-app:latest" \
+  --region "$REGION" \
+  --allow-unauthenticated \
+  --port 8080
+
+WEB_URL=$(gcloud run services describe arbio-web-app --region "$REGION" --format='value(status.url)')
+rm -f "$ENV_YAML"
+
+echo ""
+echo "=========================================="
+echo "Deployment complete!"
+echo "  Backend API:         $BACKEND_URL/docs"
+echo "  Landlord Dashboard:  $WEB_URL"
+echo ""
+echo "Next: Put this in frontend/guest_app/.env and frontend/field_app/.env:"
+echo "  EXPO_PUBLIC_API_BASE_URL=$BACKEND_URL"
+echo "=========================================="

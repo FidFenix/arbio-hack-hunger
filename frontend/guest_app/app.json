@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "Arbio Guest",
+    "slug": "arbio-guest-app",
+    "version": "0.1.0",
+    "newArchEnabled": true,
+    "plugins": [
+      "expo-camera",
+      "expo-image-picker",
+      "expo-audio"
+    ]
+  }
+}
